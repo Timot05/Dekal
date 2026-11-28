@@ -11,6 +11,12 @@
 module E = Expr
 module G = Graph
 
+(* A copy in the program: a shape of the graph (Graph.Copy) as it sits in a frame. Its
+   nodes are written out like any others, the frame in their formulas, and they are
+   [first] .. [root] and no other's, in the order the shape's own program has them
+   ([compile] of the shape alone): its node j is first + j here. *)
+type copy = { first : int; root : int; shape : G.t; frame : Frame.t  (** in the world *) }
+
 type t = {
   nodes : int;
   kind : int array;  (** 0 piece, 1 apply, 2 select *)
@@ -31,7 +37,8 @@ type t = {
   mutable names : string array;  (** face names, by face id *)
   ids : (string, int) Hashtbl.t;
   blends : (int * int list, int) Hashtbl.t;
-  index : (int, int) Hashtbl.t;  (** a node of the graph, by its id, to its node here *)
+  index : (int, int) Hashtbl.t;  (** a node of the graph, by its id, to its node here: not those of a copy's shape, which are here once a copy *)
+  copies : copy array;  (** a copy inside a copy's shape is here too, once for each *)
 }
 
 let face_id p name =
@@ -54,7 +61,7 @@ let compile (g : G.t) =
   let kind = ref [] and first = ref [] and last = ref [] and inputs = ref [] and lip = ref [] and jump = ref [] in
   let keep = ref [] and made = ref [] and fixed = ref [] and feature = ref [] and nodes = ref 0 in
   let code = ref [] and a = ref [] and b = ref [] and k = ref [] and regs = ref 0 in
-  let lasts = Hashtbl.create 256 in
+  let lasts = Hashtbl.create 256 and copies = ref [] in
   let emit c x y v =
     code := c :: !code;
     a := x :: !a;
@@ -64,7 +71,7 @@ let compile (g : G.t) =
     !regs - 1
   in
   let p0 = { nodes = 0; kind = [||]; first = [||]; last = [||]; inputs = [||]; lip = [||]; jump = [||]; keep = [||]; made = [||]; fixed = [||]; feature = [||];
-             root = 0; code = [||]; a = [||]; b = [||]; k = [||]; names = [||]; ids = Hashtbl.create 64; blends = Hashtbl.create 64; index } in
+             root = 0; code = [||]; a = [||]; b = [||]; k = [||]; names = [||]; ids = Hashtbl.create 64; blends = Hashtbl.create 64; index; copies = [||] } in
   (* A formula's operations; a slot reads the result register of the input it stands for. *)
   let formula (e : E.t) ins =
     let memo = Hashtbl.create 16 in
@@ -89,33 +96,47 @@ let compile (g : G.t) =
     if r <> !regs - 1 || !regs = start then ignore (emit o_copy r 0 0.);
     start
   in
-  let rec node (g : G.t) =
-    match Hashtbl.find_opt index g.id with
+  (* [known]: the nodes written so far of the graph being written, the model's own or a
+     copy's shape, which is written anew for each copy. [inside]: the frame that copy is
+     in, with its coordinates as formulas of the world's. *)
+  let rec node known inside (g : G.t) =
+    match Hashtbl.find_opt known g.id with
     | Some n -> n
-    | None ->
-        let ins, start, kd, kp, md, fx =
-          match g.node with
-          | G.Piece p -> ([||], formula p.field [||], 0, -1, "", face_id p0 p.name)
-          | Apply ap ->
-              let ins = Array.map node ap.inputs in
-              let kp, md = match ap.naming with G.Keep i -> (i, "") | Made op -> (-1, op) | Joined op -> (-3, op) | Unnamed -> (-2, "") in
-              (ins, formula ap.formula ins, 1, kp, md, -1)
-          | Select s ->
-              let ins = [| node s.guard; node s.le; node s.gt |] in
-              (ins, emit o_hold 0 0 0., 2, -2, "", -1)
-        in
-        let n = !nodes in
-        incr nodes;
-        Hashtbl.replace index g.id n;
-        Hashtbl.replace lasts n (!regs - 1);
-        kind := kd :: !kind; first := start :: !first; last := (!regs - 1) :: !last; inputs := ins :: !inputs;
-        lip := g.lip :: !lip; jump := g.jump :: !jump; keep := kp :: !keep; made := md :: !made; fixed := fx :: !fixed; feature := g.feature :: !feature;
-        n
+    | None -> (
+        let moved e = match inside with Some (_, coords) -> E.subst coords e | None -> e in
+        match g.node with
+        | G.Copy c ->
+            let frame = match inside with Some (outer, _) -> Frame.compose outer c.frame | None -> c.frame in
+            let before = !nodes in
+            let n = node (Hashtbl.create 64) (Some (frame, Frame.coords frame)) c.shape in
+            copies := { first = before; root = n; shape = c.shape; frame } :: !copies;
+            Hashtbl.replace known g.id n;
+            n
+        | _ ->
+            let ins, start, kd, kp, md, fx =
+              match g.node with
+              | G.Piece p -> ([||], formula (moved p.field) [||], 0, -1, "", face_id p0 p.name)
+              | Apply ap ->
+                  let ins = Array.map (node known inside) ap.inputs in
+                  let kp, md = match ap.naming with G.Keep i -> (i, "") | Made op -> (-1, op) | Joined op -> (-3, op) | Unnamed -> (-2, "") in
+                  (ins, formula (moved ap.formula) ins, 1, kp, md, -1)
+              | Select s ->
+                  let ins = [| node known inside s.guard; node known inside s.le; node known inside s.gt |] in
+                  (ins, emit o_hold 0 0 0., 2, -2, "", -1)
+              | Copy _ -> assert false
+            in
+            let n = !nodes in
+            incr nodes;
+            Hashtbl.replace known g.id n;
+            Hashtbl.replace lasts n (!regs - 1);
+            kind := kd :: !kind; first := start :: !first; last := (!regs - 1) :: !last; inputs := ins :: !inputs;
+            lip := g.lip :: !lip; jump := g.jump :: !jump; keep := kp :: !keep; made := md :: !made; fixed := fx :: !fixed; feature := g.feature :: !feature;
+            n)
   in
-  let root = node g in
+  let root = node index None g in
   let arr l = Array.of_list (List.rev l) in
   { p0 with nodes = !nodes; kind = arr !kind; first = arr !first; last = arr !last; inputs = arr !inputs; lip = arr !lip; jump = arr !jump;
-            keep = arr !keep; made = arr !made; fixed = arr !fixed; feature = arr !feature; root; code = arr !code; a = arr !a; b = arr !b; k = arr !k }
+            keep = arr !keep; made = arr !made; fixed = arr !fixed; feature = arr !feature; root; code = arr !code; a = arr !a; b = arr !b; k = arr !k; copies = arr !copies }
 
 let selects p = Array.fold_left (fun n k -> if k = 2 then n + 1 else n) 0 p.kind
 

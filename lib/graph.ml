@@ -3,7 +3,10 @@
    A node is a named smooth formula (a piece), smooth arithmetic over other nodes (an
    apply), or a choice between two nodes by the sign of a third (a select: guard <= 0
    takes [le], otherwise [gt]). Selects may sit anywhere, under arithmetic and inside
-   guards.
+   guards. A fourth kind of node is a copy: another graph, built once in coordinates
+   of its own, as it sits in a frame. Its field is that graph's, read at the world's
+   point brought back into the frame; nothing of the graph is written again for it, so
+   whatever reads a model can know that two copies are one shape (Prog.copies).
 
    Two annotations stand in for interval arithmetic:
    - [lip]: a bound on the node's slope, wherever it is the one selected;
@@ -30,6 +33,9 @@ and node =
       (** [smooth]: the two sides meet tangentially (a seam), not at a crease. An edge is
           wherever the faces on the two sides have different names, either way. [step]:
           how far the two sides can disagree at the guard. *)
+  | Copy of { shape : t; frame : Frame.t }
+      (** [shape], which is in coordinates of its own, as it sits in [frame], which is in
+          the world. A rigid move or a mirror image: the bounds are the shape's. *)
 
 (* ---- Features and frames ---- *)
 
@@ -168,19 +174,50 @@ let round_intersection ~radius ~cos:c ~name a b =
 (* The same at a concave edge (a union): the complements' fillet, complemented. *)
 let round_union ~radius ~cos ~name a b = complement (round_intersection ~radius ~cos ~name (complement a) (complement b))
 
+(* ---- Copies ---- *)
+
+(* Whatever [build] makes, made in coordinates of its own: in no frame, whatever frame
+   this is called in. *)
+let alone build =
+  let saved = (!ambient, !coords) in
+  ambient := Frame.identity;
+  coords := None;
+  Fun.protect ~finally:(fun () -> ambient := fst saved; coords := snd saved) build
+
+(* [shape], which was built in coordinates of its own ([alone]), as it sits in [frame],
+   itself given in the frame around it. *)
+let copy frame shape = mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame = Frame.compose !ambient frame })
+
+(* What [build] makes, made once, as it sits in each of [frames]. What Graph.within
+   gives frame by frame, [build] run again for each, but one shape. Only the solid is
+   there for each frame: what [build] draws or shows besides (a sketch, an asset) is there
+   once, where it was built. *)
+let copies frames build =
+  let shape = alone build in
+  List.map (fun frame -> copy frame shape) frames
+
+(* The copy [g] as a copy of [shape] instead, in the same frame. *)
+let again g shape =
+  match g.node with
+  | Copy c -> incr counter; { g with id = !counter; lip = shape.lip; jump = shape.jump; node = Copy { c with shape } }
+  | _ -> invalid_arg "not a copy"
+
 (* Every formula rewritten by [f], names, features and bounds kept: for rigid moves,
-   which leave slopes as they are. *)
-let map_formulas f g =
+   which leave slopes as they are. [moved]: the move it is, where it is one; a copy is
+   then the same shape in a frame moved, and without it a copy is written out first. *)
+let rec rewritten ?moved f g =
   let memo = Hashtbl.create 64 in
   let rec go g =
     match Hashtbl.find_opt memo g.id with
     | Some v -> v
     | None ->
         let v =
-          match g.node with
-          | Piece p -> { g with node = Piece { p with field = f p.field } }
-          | Apply a -> { g with node = Apply { a with formula = f a.formula; inputs = Array.map go a.inputs } }
-          | Select s -> { g with node = Select { s with guard = go s.guard; le = go s.le; gt = go s.gt } }
+          match (g.node, moved) with
+          | Piece p, _ -> { g with node = Piece { p with field = f p.field } }
+          | Apply a, _ -> { g with node = Apply { a with formula = f a.formula; inputs = Array.map go a.inputs } }
+          | Select s, _ -> { g with node = Select { s with guard = go s.guard; le = go s.le; gt = go s.gt } }
+          | Copy c, Some frame -> { g with node = Copy { c with frame = Frame.compose frame c.frame } }
+          | Copy _, None -> go (flat g)
         in
         incr counter;
         let v = { v with id = !counter } in
@@ -189,8 +226,39 @@ let map_formulas f g =
   in
   go g
 
+(* A copy written out: its shape with the frame in every formula, as if it had been
+   built there. A copy inside the shape is then a copy still, in a frame in the world.
+   Anything else is as it was. *)
+and flat g = match g.node with Copy c -> rewritten ~moved:c.frame (E.subst (Frame.coords c.frame)) c.shape | _ -> g
+
+let map_formulas f g = rewritten f g
+
 (* The shape as it sits in [frame]: a rigid move of what is already built. *)
-let place frame g = map_formulas (E.subst (Frame.coords frame)) g
+let place frame g = rewritten ~moved:frame (E.subst (Frame.coords frame)) g
+
+(* The graph with every copy in it written out: the one form a model had before there
+   were copies, and the same field. What has no copy in it is left as it is. *)
+let expand g =
+  let memo = Hashtbl.create 64 in
+  let rec go g =
+    match Hashtbl.find_opt memo g.id with
+    | Some v -> v
+    | None ->
+        let v =
+          match g.node with
+          | Piece _ -> g
+          | Apply a ->
+              let inputs = Array.map go a.inputs in
+              if Array.for_all2 ( == ) inputs a.inputs then g else (incr counter; { g with id = !counter; node = Apply { a with inputs } })
+          | Select s ->
+              let guard = go s.guard and le = go s.le and gt = go s.gt in
+              if guard == s.guard && le == s.le && gt == s.gt then g else (incr counter; { g with id = !counter; node = Select { s with guard; le; gt } })
+          | Copy _ -> go (flat g)
+        in
+        Hashtbl.replace memo g.id v;
+        v
+  in
+  go g
 
 (* Each piece replaced by [f name field] (made with [raw_piece]: the name and field are
    already in place), everything above rebuilt over the new pieces. *)
@@ -205,6 +273,7 @@ let map_pieces f g =
           | Piece p -> { (f p.name p.field) with feature = g.feature }
           | Apply a -> { (raw_apply ~naming:a.naming ~lip:g.lip a.formula (Array.to_list (Array.map go a.inputs))) with feature = g.feature }
           | Select s -> select ~jump:s.step ~smooth:s.smooth ~guard:(go s.guard) ~le:(go s.le) ~gt:(go s.gt) ()
+          | Copy _ -> go (flat g)
         in
         Hashtbl.replace memo g.id v;
         v
@@ -217,6 +286,7 @@ let map_pieces f g =
    [inverse] (inverse (f v) = v), so a mapped select is still on the way to its guard's
    value, which the edge walker relies on to find where a curve's faces change. *)
 let map_faces f inverse g =
+  let g = expand g in
   let values = Hashtbl.create 64 and guards = Hashtbl.create 64 in
   let memo table (g : t) make =
     match Hashtbl.find_opt table g.id with

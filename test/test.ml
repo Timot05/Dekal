@@ -438,9 +438,12 @@ let boards () =
    and the face, with the skipped selects made to keep their chain, are the model's.
    Half the points are a hair from a cell's wall and read the cell across it, as the
    shader may: it finds a point's cell in 32-bit arithmetic. *)
-let gates name least =
+let rec gates name least =
   let lo, hi, g = Models.Sets.find name in
-  let h = hold ~lo ~hi (g ()) in
+  gated name ~lo ~hi (g ()) least
+
+and gated name ~lo ~hi g least =
+  let h = hold ~lo ~hi g in
   let bodies = Joined.find h.p in
   let s = Shader.model ~least h.p bodies in
   let grid = Shader.decisions h.p bodies h.c s ~lo ~hi in
@@ -465,6 +468,59 @@ let gates name least =
     (Printf.sprintf "%s: the shader's %d gates of %d operations or more" name (Array.length s.gates) least)
     (!wrong = 0 && !skipped > 0)
     (Printf.sprintf "the field differs at %d of %d points; %d selects were skipped" !wrong points !skipped)
+
+(* ---- Copies ---- *)
+
+(* A shape built once and put in several frames (Graph.copies) is the solid that building
+   it again in each frame gives (Graph.within), turned, moved or mirrored; written out
+   (Graph.expand) it is the same program. The page's shader writes the shape once, as a
+   function, and what its gates skip in each copy leaves the field as it is. *)
+let copies () =
+  let square r = Sketch.polygon [ (-.r, -.r); (r, -.r); (r, r); (-.r, r) ] in
+  let bolt () =
+    let head = Graph.subtract (Sketch.extrude ~chamfer_hi:0.5 ~lo:0. ~hi:3. (square 3.)) (Graph.intersection (Solid.plane "slot side" (1., 0., 0.) 0.5) (Graph.intersection (Solid.plane "slot other side" (-1., 0., 0.) 0.5) (Solid.plane "slot floor" (0., 0., -1.) (-2.)))) in
+    let shaft = Graph.intersection (Solid.cylinder "shaft" (0.5, 0.) 1.5) (Graph.intersection (Solid.plane "end" (0., 0., -1.) 6.) (Solid.plane "under head" (0., 0., 1.) 0.5)) in
+    Graph.union head shaft
+  in
+  let frames =
+    [ Frame.translate (-12., -8., 4.); Frame.chain [ Frame.translate (0., -8., 4.); Frame.rotate (0., 0., 1.) 30. ]; Frame.chain [ Frame.translate (12., -8., 4.); Frame.rotate (1., 0., 0.) 90. ];
+      Frame.chain [ Frame.translate (-12., 8., 4.); Frame.mirror (1., 0., 0.) ]; Frame.chain [ Frame.translate (0., 8., 4.); Frame.rotate (1., 1., 0.) 200. ]; Frame.translate (12., 8., 4.) ]
+  in
+  let plate () = Sketch.extrude ~lo:0. ~hi:4. (square 18.) in
+  let join = function [] -> assert false | first :: rest -> List.fold_left Graph.union first rest in
+  let lo = [| -24.; -24.; -10. |] and hi = [| 24.; 24.; 14. |] in
+  let again = join (plate () :: List.map (fun frame -> Graph.within frame bolt) frames) in
+  let once = join (plate () :: Graph.copies frames bolt) in
+  (* a row of three, itself in two places: a copy inside a copy *)
+  let row () = join (Graph.copies [ Frame.translate (-7., 0., 0.); Frame.identity; Frame.chain [ Frame.translate (7., 0., 0.); Frame.rotate (0., 0., 1.) 45. ] ] bolt) in
+  let rows = [ Frame.translate (0., -9., 4.); Frame.chain [ Frame.translate (0., 9., 4.); Frame.rotate (0., 0., 1.) 180. ] ] in
+  let nested_again = join (plate () :: List.map (fun frame -> Graph.within frame (fun () -> join (List.map (fun f -> Graph.within f bolt) [ Frame.translate (-7., 0., 0.); Frame.identity; Frame.chain [ Frame.translate (7., 0., 0.); Frame.rotate (0., 0., 1.) 45. ] ]))) rows) in
+  let nested = join (plate () :: Graph.copies rows row) in
+  let same what a b =
+    let a = hold ~lo ~hi a and b = hold ~lo ~hi b in
+    Random.init 5;
+    let wrong = ref 0 and worst = ref 0. in
+    for _ = 1 to 20_000 do
+      let x = Array.init 3 (fun i -> lo.(i) +. Random.float (hi.(i) -. lo.(i))) in
+      let d = Float.abs ((probe a x).d.v -. (probe b x).d.v) in
+      worst := Float.max !worst d;
+      if d > 1e-9 then incr wrong
+    done;
+    check ("copies: " ^ what) (!wrong = 0) (Printf.sprintf "the field differs at %d of 20000 points, by up to %g" !wrong !worst)
+  in
+  same "a shape in six frames, one a mirror image, is the shape built again in each" once again;
+  same "written out, the same" once (Graph.expand once);
+  same "moved afterwards, the same moved" (Graph.place (Frame.translate (1., 2., 3.)) once) (Graph.place (Frame.translate (1., 2., 3.)) again);
+  same "a copy inside a copy" nested nested_again;
+  let p = Prog.compile once and q = Prog.compile nested in
+  check "copies: the program knows each copy, and those inside a copy" (Array.length p.copies = 6 && Array.length q.copies = 8) (Printf.sprintf "%d and %d" (Array.length p.copies) (Array.length q.copies));
+  check "copies: each is a body whole" (Array.length (Joined.find p).bodies = 7) (Printf.sprintf "%d bodies" (Array.length (Joined.find p).bodies));
+  let count t part = let n = String.length part in let rec go i k = if i + n > String.length t then k else if String.sub t i n = part then go (i + n) (k + 1) else go (i + 1) k in go 0 0 in
+  let s = Shader.model ~least:20 p (Joined.find p) and whole = Shader.model ~least:20 ~shared:false p (Joined.find p) and t = Shader.model ~least:20 q (Joined.find q) in
+  check "copies: the shader writes the shape once and calls it for each" (count s.text "fn shape" = 1 && count s.text "shape0(" = 7 && String.length s.text < String.length whole.text / 2) (Printf.sprintf "%d functions, %d characters where written out is %d" (count s.text "fn shape") (String.length s.text) (String.length whole.text));
+  check "copies: a shape inside a shape is a function that calls one" (count t.text "fn shape" = 2 && count t.text "shape0(" = 4 && count t.text "shape1(" = 3) (Printf.sprintf "%d functions" (count t.text "fn shape"));
+  gated "copies" ~lo ~hi once 20;
+  gated "copies inside copies" ~lo ~hi nested 20
 
 (* ---- A pulled sketch's chamfers ---- *)
 
@@ -855,4 +911,5 @@ let () =
   groups ();
   bodies ();
   kept ();
+  copies ();
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1)

@@ -42,7 +42,7 @@ let numbered_above (graph : Graph.t) =
     if not (Hashtbl.mem seen g.id) then begin
       Hashtbl.replace seen g.id ();
       Graph.counter := max !Graph.counter g.id;
-      match g.node with Graph.Piece p -> expr p.field | Apply a -> expr a.formula; Array.iter go a.inputs | Select s -> go s.guard; go s.le; go s.gt
+      match g.node with Graph.Piece p -> expr p.field | Apply a -> expr a.formula; Array.iter go a.inputs | Select s -> go s.guard; go s.le; go s.gt | Copy c -> go c.shape
     end
   in
   go graph
@@ -89,6 +89,10 @@ let without (m : Emit.t) ~solo hidden (graph : Graph.t) =
               | Select s ->
                   let guard = go s.guard and le = go s.le and gt = go s.gt in
                   if guard == s.guard && le == s.le && gt == s.gt then g else { (Graph.select ~jump:s.step ~smooth:s.smooth ~guard ~le ~gt ()) with feature = g.feature }
+              | Copy c ->
+                  (* what is gone from the shape is gone from every copy of it *)
+                  let shape = go c.shape in
+                  if shape == c.shape then g else Graph.again g shape
           in
           Hashtbl.replace memo g.id v;
           v
@@ -123,7 +127,7 @@ let features_of (m : Emit.t) =
     if not (Hashtbl.mem seen g.id) then begin
       Hashtbl.replace seen g.id ();
       add g.feature;
-      match g.node with Graph.Piece _ -> () | Apply a -> Array.iter go a.inputs | Select s -> go s.guard; go s.le; go s.gt
+      match g.node with Graph.Piece _ -> () | Apply a -> Array.iter go a.inputs | Select s -> go s.guard; go s.le; go s.gt | Copy c -> go c.shape
     end
   in
   go m.built.graph;
@@ -165,6 +169,7 @@ let faces_of (m : Emit.t) (p : Prog.t) graph =
           | _ -> ())
       | Apply a -> Array.iter go a.inputs
       | Select s -> go s.guard; go s.le; go s.gt
+      | Copy c -> go c.shape
     end
   in
   go graph;
@@ -235,7 +240,8 @@ let numbered () =
         match g.node with
         | Graph.Piece p -> "p" ^ expr p.field ^ p.name
         | Apply a -> "a" ^ (match a.naming with Keep i -> Printf.sprintf "k%d" i | Made s -> "m" ^ s | Joined s -> "j" ^ s | Unnamed -> "u") ^ "\000" ^ expr a.formula ^ String.concat "" (Array.to_list (Array.map node a.inputs))
-        | Select s -> Printf.sprintf "s%b %h " s.smooth s.step ^ node s.guard ^ node s.le ^ node s.gt)
+        | Select s -> Printf.sprintf "s%b %h " s.smooth s.step ^ node s.guard ^ node s.le ^ node s.gt
+        | Copy c -> "c" ^ String.concat " " (List.map (Printf.sprintf "%h") (Array.to_list c.frame.t @ List.concat_map Array.to_list (Array.to_list c.frame.r))) ^ node c.shape)
   in
   node
 

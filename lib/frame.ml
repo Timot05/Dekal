@@ -21,6 +21,13 @@ let rotate (ax, ay, az) degrees =
   let cross = [| [| 0.; -.k.(2); k.(1) |]; [| k.(2); 0.; -.k.(0) |]; [| -.k.(1); k.(0); 0. |] |] in
   { identity with r = Array.init 3 (fun i -> Array.init 3 (fun j -> (if i = j then c else 0.) +. (s *. cross.(i).(j)) +. ((1. -. c) *. k.(i) *. k.(j)))) }
 
+(* The mirror image in the plane through the origin that [normal] is square to. Not a
+   rotation, but a frame all the same: lengths are kept, so every slope bound is. *)
+let mirror (nx, ny, nz) =
+  let l = sqrt ((nx *. nx) +. (ny *. ny) +. (nz *. nz)) in
+  let n = [| nx /. l; ny /. l; nz /. l |] in
+  { identity with r = Array.init 3 (fun i -> Array.init 3 (fun j -> (if i = j then 1. else 0.) -. (2. *. n.(i) *. n.(j)))) }
+
 let apply f p = Array.init 3 (fun i -> (f.r.(i).(0) *. p.(0)) +. (f.r.(i).(1) *. p.(1)) +. (f.r.(i).(2) *. p.(2)) +. f.t.(i))
 let direction f d = Array.init 3 (fun i -> (f.r.(i).(0) *. d.(0)) +. (f.r.(i).(1) *. d.(1)) +. (f.r.(i).(2) *. d.(2)))
 

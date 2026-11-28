@@ -17,6 +17,8 @@
    What a switch cannot do is the kernel's still: a feature taken out from inside a body
    (a cut that no longer cuts) is a different body, and a new model ([plain]).
 
+   A copy (Graph.Copy) is one body, whatever unions its shape is made of.
+
    A feature shown alone is the switches' to do as well, where its solid is a union of
    the model's own bodies ([alone]): every other body is switched off. *)
 
@@ -55,13 +57,17 @@ let union (p : P.t) n =
 let find (p : P.t) =
   let joins = Bytes.make p.nodes '\000' and of_node = Array.make p.nodes (-1) and nodes = ref [] and count = ref 0 in
   let waiting = Queue.create () in
+  (* a copy is a body whole, whatever its shape joins: what reads the model then finds
+     nothing inside a copy that is not the shape's own *)
+  let copied = Bytes.make p.nodes '\000' in
+  Array.iter (fun (c : P.copy) -> Bytes.fill copied c.first (c.root - c.first + 1) '\001') p.copies;
   Queue.add p.root waiting;
   while not (Queue.is_empty waiting) do
     let n = Queue.pop waiting in
     if Bytes.get joins n = '\000' && of_node.(n) < 0 then
       match union p n with
       (* opened, it is one body more than shut *)
-      | Some (le, gt) when !count + Queue.length waiting + 2 <= most ->
+      | Some (le, gt) when Bytes.get copied n = '\000' && !count + Queue.length waiting + 2 <= most ->
           Bytes.set joins n '\001';
           Queue.add le waiting;
           Queue.add gt waiting
