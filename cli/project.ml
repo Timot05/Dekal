@@ -529,11 +529,15 @@ type thing = { said : string; called : string; solid : Clash.solid option; point
 let things (m : Emit.t) =
   let top, _ = part_of m in
   let parts =
-    List.filter_map
+    (* a part made in a shape that is copied (Graph.copies) is a part for each copy *)
+    List.concat_map
       (fun (f : Graph.feature) ->
         match f.result with
-        | Some g when top f.fid = f.fid -> Option.map (fun (s : Clash.solid) -> { said = f.fname; called = f.fname; solid = Some s; points = []; lo = s.lo; hi = s.hi }) (Clash.solid ~lo:m.lo ~hi:m.hi g)
-        | _ -> None)
+        | Some g when top f.fid = f.fid ->
+            List.filter_map
+              (fun g -> Option.map (fun (s : Clash.solid) -> { said = f.fname; called = f.fname; solid = Some s; points = []; lo = s.lo; hi = s.hi }) (Clash.solid ~lo:m.lo ~hi:m.hi g))
+              (match f.each with [] -> [ g ] | copies -> copies)
+        | _ -> [])
       m.built.features
   in
   let meshes = Hashtbl.create 8 in

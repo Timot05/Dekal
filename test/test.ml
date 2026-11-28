@@ -526,6 +526,7 @@ let copies () =
   same "a feature that is the shape is the copies together" (Option.get whole.result) (join parts);
   same "a feature inside the shape is that part in every copy" (Option.get head.result) (join (List.map (fun frame -> Graph.within frame (fun () -> Sketch.extrude ~lo:0. ~hi:3. (square 3.))) frames));
   check "copies: a feature made in the shape knows the frames it sits in" (List.length whole.sits = 6 && List.length head.sits = 6) (Printf.sprintf "%d and %d" (List.length whole.sits) (List.length head.sits));
+  check "copies: and is a part of its own in each" (List.length whole.each = 6 && List.for_all2 ( == ) whole.each parts && List.length head.each = 6) (Printf.sprintf "%d and %d" (List.length whole.each) (List.length head.each));
   gated "copies" ~lo ~hi once 20;
   gated "copies inside copies" ~lo ~hi nested 20
 
