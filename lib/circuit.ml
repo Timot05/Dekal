@@ -26,3 +26,5 @@ module Pour = Circuit_pour
 module Check = Circuit_check
 module Draw = Circuit_draw
 module Page = Circuit_page
+module Loops = Circuit_loops
+module Gerber = Circuit_gerber

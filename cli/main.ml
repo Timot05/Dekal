@@ -29,7 +29,14 @@
                                      two nets too near, copper too near the edge, nets
                                      left in pieces; check all for every one found,
                                      check fields to ask every pair from its two fields
-                                     and not from its shape's numbers); picture [front|back|inner1|all] for a PNG
+                                     and not from its shape's numbers); loops [front|back|
+                                     inner1] for a side's copper, pours and all, as
+                                     closed loops of lines and arcs found from its
+                                     field (lib/circuit_loops.ml), drawn as an SVG;
+                                     gerber for the files its maker takes: copper,
+                                     solder mask, paste and outline as Gerber, the
+                                     holes as two drill files, packed in one;
+                                     picture [front|back|inner1|all] for a PNG
                                      of it, each net a colour; view for a page that
                                      draws it with the graphics card, to move about in.
                                      The model's own page (mk52 view) shows the copper
@@ -64,12 +71,14 @@
      mk52 mcp                        the kernel and the page as tools for an agent
      mk52 install                    put the command on the path (~/.local/bin/mk52)
 
-   and four the page is served with: serve is its server (cli/serve.ml), which runs the
+   and five the page is served with: serve is its server (cli/serve.ml), which runs the
    others; refresh [<project> ...] builds projects again and each of their open models;
    scene <model> [<feature>] prints how a model is drawn; regions <model> <feature>
-   <most> prints it cut into regions, a shader each; pick <model> <feature> ox oy oz dx
-   dy dz [nx ny nz off] prints what a ray hits, in the picture as that plane cuts it if
-   one is given.
+   <most> prints it cut into regions, a shader each; bodies <model> <feature> meshes its
+   bodies, those that are not yet, for the page's picture of triangles, and with regions
+   after it cuts each into regions of its own, for its marched picture; pick <model>
+   <feature> ox oy oz dx dy dz [nx ny nz off] prints what a ray hits, in the picture as
+   that plane cuts it if one is given.
 
    A model is a function that builds a solid on its own: <project>.<file>.<function>, or
    <project>.<file> for a file's graph or its only function (cli/project.ml); or one of
@@ -332,6 +341,8 @@ let () =
         Out_channel.with_open_bin out (fun oc -> output_string oc png);
         print_endline (if Filename.is_relative out then Filename.concat (Sys.getcwd ()) out else out)
     | "scene" :: name :: solo -> print_endline (Json.to_string (Scene.scene name (match solo with [ v ] -> Scene.view_of v | _ -> Scene.view_of "0")))
+    | [ "bodies"; name; solo ] -> print_endline (Json.to_string (Scene.bodies name (Scene.view_of solo)))
+    | [ "bodies"; name; solo; "regions" ] -> print_endline (Json.to_string (Scene.bodies ~cut:true name (Scene.view_of solo)))
     | [ "regions"; name; solo; most ] -> print_endline (Json.to_string (Scene.regions name (Scene.view_of solo) (int_of_string most)))
     | "pick" :: name :: solo :: ray -> (
         match List.map float_of_string ray with

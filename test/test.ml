@@ -368,6 +368,67 @@ let boards () =
   let at i = List.nth numbers i in
   check "a board: a part's body is a box on its side of the board" (List.length numbers = 30 && (at 8, at 11) = (0.8, 0.) && Float.abs (at 23 +. 0.8) < 1e-6 && Float.abs (at 26 +. 1.6) < 1e-6) (String.concat " " (List.map (Printf.sprintf "%g") numbers));
   check "a board: a footprint is written out as code with its body" (let code = C.Footprint.code boxed in let has part = let n = String.length part in let rec go i = i + n <= String.length code && (String.sub code i n = part || go (i + 1)) in go 0 in has "~body:(((-1.), (-0.5), 0.), (1., 0.5, 0.8))" && has "let boxed =") (C.Footprint.code boxed);
+  (* A layer's edge as loops of lines and arcs, found in the plane from its field
+     (Circuit.Loops): two round pads into each other are one loop round what the two
+     cover; a trace that ends on the middle of one as wide as itself, where its round
+     end lies along the other's side, is one loop with it; a ring of trace is a loop
+     round copper and a loop round the hole in it. Each as much copper as is worked out
+     by hand. *)
+  let edge build =
+    let b = C.Board.make "edge" (C.Board.rect 20. 10.) in
+    build b;
+    let _, _, _, (found : C.Loops.found), _ = C.Loops.copper b C.Copper.Front in
+    (List.length found.loops, List.length (List.filter (fun l -> C.Loops.area l < 0.) found.loops), found.loose, List.fold_left (fun sum l -> sum +. C.Loops.area l) 0. found.loops)
+  in
+  let looped what build (loops, holes, covers) =
+    let got_loops, got_holes, loose, got = edge build in
+    check ("a board: " ^ what) (got_loops = loops && got_holes = holes && loose = 0 && Float.abs (got -. covers) < 1e-9) (Printf.sprintf "%d loops, %d of them holes, %d runs left open, %.9f of copper for %.9f" got_loops got_holes loose got covers)
+  in
+  looped "two round pads into each other are one loop" (fun b -> C.Board.via b ~net:"A" ~diameter:2. (5., 5.); C.Board.via b ~net:"A" ~diameter:2. (6., 5.)) (1, 0, (2. *. Float.pi) -. ((2. *. Float.acos 0.5) -. (0.5 *. sqrt 3.)));
+  looped "a trace that ends on the middle of one as wide is one loop with it"
+    (fun b -> C.Board.trace b ~net:"A" ~width:0.2 [ (3., 5.); (7., 5.) ]; C.Board.trace b ~net:"A" ~width:0.2 [ (5., 5.); (5., 7.) ])
+    (1, 0, 1.18 +. (0.015 *. Float.pi));
+  looped "a ring of trace is a loop round copper and one round its hole" (fun b -> C.Board.arc b ~net:"A" ~width:0.2 ~centre:(10., 5.) ~radius:2. 0. 360.) (2, 1, 0.8 *. Float.pi);
+  (* a whole board's sides, pours and all: every run closed, and at places thrown at
+     random the loops say what the field says; a pour's islands as many as the pour
+     read on its grid has, and its copper as much, to what a grid can tell *)
+  List.iter
+    (fun (name, side, islands) ->
+      let b = board name in
+      let _, _, inside, (found : C.Loops.found), pours = C.Loops.copper b side in
+      let asked, unlike = C.Loops.held_against ~inside ~places:20_000 found.loops in
+      check (Printf.sprintf "a board: the %s of %s as loops, held against its field" (C.Copper.said side) name) (found.loose = 0 && unlike = 0 && asked > 15_000) (Printf.sprintf "%d runs left open, %d of %d places unlike" found.loose unlike asked);
+      match (pours, List.filter (fun (p : C.Pour.t) -> p.side = side) (C.Board.poured b)) with
+      | [ (p : C.Loops.poured) ], [ grid ] ->
+          let by_loops = List.fold_left (fun sum l -> sum +. C.Loops.area l) 0. p.edge in
+          let by_grid = ref 0. in
+          Array.iteri (fun k v -> if v < 0. && grid.kept.(grid.island.(k)) then by_grid := !by_grid +. (grid.cell *. grid.cell)) grid.value;
+          check (Printf.sprintf "a board: the pour of %s's %s as loops: its islands, and as much copper as its grid has" name (C.Copper.said side))
+            (p.islands = islands && p.loose = 0 && C.Pour.islands grid = islands && Float.abs (by_loops -. !by_grid) < 0.01 *. !by_grid)
+            (Printf.sprintf "%d of %d islands, %.3f by loops and %.3f by the grid" (fst p.islands) (snd p.islands) by_loops !by_grid)
+      | _ -> check (Printf.sprintf "a board: the pour of %s's %s as loops" name (C.Copper.said side)) false "not one pour")
+    [ ("lights", C.Copper.Front, (1, 1)); ("lights", C.Copper.Back, (1, 1)); ("blink-cut", C.Copper.Back, (2, 3)) ];
+  (* A board's files for its maker (Circuit.Gerber): every picture, read back from its
+     file, has as many loops as were written and says what its field says at places
+     thrown at random; holes with copper through them and without are told apart; and a
+     pad in the clearing a pour leaves it is painted dark, clear, dark. *)
+  let files = C.Gerber.files (board "lights") in
+  List.iter
+    (fun (f : C.Gerber.written) ->
+      match f.inside with
+      | Some inside when f.loops <> [] ->
+          let painted = C.Gerber.read f.text in
+          let back = List.concat_map snd painted in
+          let asked, unlike = C.Loops.held_against ~inside ~says:(C.Gerber.dark_in painted) ~places:20_000 back in
+          check (Printf.sprintf "a board's files: %s, read back, is its field" f.name) (List.length back = List.length f.loops && f.loose = 0 && unlike = 0 && asked > 15_000) (Printf.sprintf "%d loops for %d, %d of %d places unlike" (List.length back) (List.length f.loops) unlike asked)
+      | _ -> ())
+    files;
+  let text ending = match List.find_opt (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ending) files with Some f -> f.text | None -> "" in
+  let has t part = let n = String.length part in let rec go i = i + n <= String.length t && (String.sub t i n = part || go (i + 1)) in go 0 in
+  let count t part = let n = String.length part in let rec go i k = if i + n > String.length t then k else if String.sub t i n = part then go (i + n) (k + 1) else go (i + 1) k in go 0 0 in
+  check "a board's files: the front's copper is painted dark, clear over it, and dark again in the clearings" (List.map fst (C.Gerber.read (text ".GTL")) = [ true; false; true ]) (String.concat " " (List.map (fun (d, _) -> if d then "dark" else "clear") (C.Gerber.read (text ".GTL"))));
+  check "a board's files: holes with copper through them, and the four without" (count (text "-PTH.drl") "\nX" = 15 && count (text "-NPTH.drl") "\nX" = 4 && has (text "-NPTH.drl") "T1C2.200" && has (text "-NPTH.drl") "NonPlated") (Printf.sprintf "%d and %d" (count (text "-PTH.drl") "\nX") (count (text "-NPTH.drl") "\nX"));
+  check "a board's files: the outline is a line along it, its corners arcs" (has (text ".GKO") "Profile,NP" && count (text ".GKO") "G03*" >= 1 && has (text ".GKO") "X3000000Y0D02*") "it is not";
   Circuit_board.made := []
 
 (* ---- The shader's gates ---- *)

@@ -6,8 +6,9 @@
 <!-- The page: the window on a design folder, served by cli/serve.ml (mk52 open). Beside
      the picture, the models that are open (mk52 view opens one) and the features of the
      one in front. The picture is a ray a pixel, marched on the graphics card through the
-     function the kernel wrote for the model (lib/shader.ml), with WebGPU. The page holds
-     no model and does no geometry: what is drawn, and what a click hit, it asks. -->
+     function the kernel wrote for the model (lib/shader.ml), with WebGPU; or, with Mesh,
+     triangles the kernel made of each of its bodies. The page holds no model and does no
+     geometry: what is drawn, and what a click hit, it asks. -->
 <style>
   /* ---- The design system ----
      Square and ruled: sections, groups and boxes are separated by one black line, and
@@ -183,6 +184,9 @@
       <button id="measuring" aria-pressed="false" title="Measure between two points of the model: click one, then the other. What is measured stays over the picture until it is removed.">Measure</button>
     </div>
     <div class="group">
+      <button id="asMesh" aria-pressed="false" title="Draw the model from triangles, a mesh of each of its bodies: a large model then turns as fast as a small one. Each body is in its part's colour, and is drawn when its mesh is made; it is meshed again only when its code changed. Faces, Section and Measure read the model itself, and are for the other picture.">Mesh</button>
+    </div>
+    <div class="group">
       <button id="fit" title="Fit the model in the picture (F)">Fit</button>
     </div>
     </div>
@@ -297,11 +301,6 @@ fn deep(h: vec3f) -> f32 { return clamp(u.depth.z / (u.depth.z - u.depth.y) * (1
 // face (or, with faces not shown, by the colour of its part), lit from over the eye's shoulder,
 // and at its depth, for what is drawn over the model.
 fn surfaced(h: vec3f, normal: vec3f, rd: vec3f, face: i32, feat: i32) -> Seen {
-  var seen: Seen;
-  seen.depth = deep(h);
-  var n = normal;
-  let within = dot(n, rd) > 0.0;  // seen from inside the solid
-  if (within) { n = -n; }
   var base = vec3f(0.7);
   if (u.chosen.w == 0) {
     // the part's own colour, where its code gave it one
@@ -313,7 +312,14 @@ fn surfaced(h: vec3f, normal: vec3f, rd: vec3f, face: i32, feat: i32) -> Seen {
     // a feature and all made inside it: their ids run from chosen.x to chosen.y
     if ((u.chosen.x > 0 && (feat < u.chosen.x || feat > u.chosen.y)) || (u.chosen.z >= 0 && face != u.chosen.z)) { base = vec3f(0.58); }
   }
-  if (within) { base *= 0.72; }
+  return shaded(h, normal, rd, base);
+}
+// The same of a colour that is known: lit, darker seen from inside the solid, at its depth.
+fn shaded(h: vec3f, normal: vec3f, rd: vec3f, colour: vec3f) -> Seen {
+  var seen: Seen;
+  seen.depth = deep(h);
+  var n = normal; var base = colour;
+  if (dot(n, rd) > 0.0) { n = -n; base *= 0.72; }
   let light = 0.38 + 0.62 * max(dot(n, normalize(-rd + 0.45 * u.up.xyz - 0.3 * u.right.xyz)), 0.0);
   seen.colour = vec4f(base * light, 1.0);
   return seen;
@@ -337,6 +343,11 @@ fn sliced(h: vec3f, feat: i32, px: vec2f) -> Seen {
     let own = textureLoad(paint, vec2u(u32(clamp(feat, 0, i32(textureDimensions(paint).x) - 1)), 0u), 0);
     if (own.a > 0.0) { base = 0.9 * own.rgb; }
   }
+  return hatched(h, base, px);
+}
+// The same in a colour that is known.
+fn hatched(h: vec3f, colour: vec3f, px: vec2f) -> Seen {
+  var base = colour;
   if (fract((px.x + px.y) / (7.0 * u.line.y)) < 0.18) { base *= 0.78; }
   return Seen(vec4f(base, 1.0), deep(h));
 }
@@ -413,10 +424,11 @@ fn stride(q: vec3f, rd: vec3f, d: f32) -> f32 {
 }
 `
 
-// What the model's regions found for a pixel (boxed, below), and the picture from that
-// alone, with nothing said of faces: no model is evaluated for it.
+// What the bodies' regions found for a pixel (boxed, below), and the picture from that
+// alone, each body in its colour, with nothing said of faces: no model is evaluated for it.
 const reaching = `
 @group(1) @binding(0) var found: texture_2d<f32>;  // a pixel: which way the surface faces, and how far along the pixel's ray it is (0: no surface; below 0: that far, and it is the solid cut open)
+@group(1) @binding(1) var tinted: texture_2d<f32>;  // a pixel: the colour of the body whose surface it is
 struct Reached { hit: bool, at: vec3f, normal: vec3f, rd: vec3f, cut: bool }
 fn reached(at: vec4f) -> Reached {
   let f = textureLoad(found, vec2u(at.xy), 0);
@@ -427,13 +439,17 @@ fn reached(at: vec4f) -> Reached {
 @fragment fn unfaced(@builtin(position) at: vec4f) -> Seen {
   let r = reached(at);
   if (!r.hit) { return Seen(vec4f(u.back.xyz, 1.0), 1.0); }
-  if (r.cut) { return sliced(r.at, 0, at.xy); }
-  return surfaced(r.at, r.normal, r.rd, -1, 0);
+  let own = textureLoad(tinted, vec2u(at.xy), 0).rgb;
+  // the solid cut open, with faces shown, is grey whatever it is of
+  if (r.cut && u.chosen.w != 0) { return hatched(r.at, vec3f(0.56), at.xy); }
+  if (r.cut) { return hatched(r.at, 0.9 * own, at.xy); }
+  return shaded(r.at, r.normal, r.rd, own);
 }
 `
 
-// The model as regions (lib/region.ml). Each has a box, and a model() of its own: the
-// field as an evaluation needs it inside that box and no more. A region is drawn as its
+// The model as regions (lib/region.ml), body by body: each of its bodies (lib/joined.ml)
+// is cut on its own, in its own box. A region has a box, and a model() of its own: its
+// body's field as an evaluation needs it inside that box and no more. A region is drawn as its
 // box, and a pixel of the box is a ray marched from where it comes into the box to where
 // it leaves, through that short model(). Where regions lie behind one another along a
 // ray, the nearest hit is the one kept, by depth. Space that holds no surface has no
@@ -445,10 +461,14 @@ fn reached(at: vec4f) -> Reached {
 //
 // The regions find where the surface is and which way it faces, not which face it is:
 // choosing a face at every evaluation of a march took most of a picture's time on one
-// model (README). What they find is a picture of numbers, and the picture is made from
-// it: by the model's one compiled shader, which says the face (faced), or with faces
-// not shown by a shader that needs no model (unfaced).
+// model (README). What they find is a picture of numbers, with each pixel's body's
+// colour beside it, and the picture is made from that: with faces not shown by a shader
+// that needs no model (unfaced), since a body's colour is known; with faces shown by
+// the model's one compiled shader, which says the face (faced).
 const boxing = `
+struct Body { tint: vec4f }
+@group(1) @binding(0) var<uniform> body: Body;  // the body whose boxes are drawn: its colour
+@group(2) @binding(0) var prior: texture_depth_2d;  // how deep the picture is so far, with the bodies drawn before this one
 struct Box { @builtin(position) position: vec4f, @location(0) @interpolate(flat) lo: vec3f, @location(1) @interpolate(flat) hi: vec3f }
 // A box's twelve triangles, a corner by its three bits. Its far sides are the ones
 // drawn, so that it is there with the eye inside it too.
@@ -472,6 +492,9 @@ fn cross_box(in: Box) -> Crossed {
   let stretch = kept(ro, rd, into, out);
   let tn = stretch.x; let tf = stretch.y;
   if (tn >= tf) { return o; }
+  // behind what is drawn already, there is nothing of it to see: the bodies nearest the
+  // eye are drawn first (draw), and most of an assembly is behind its shell
+  if (deep(ro + rd * tn) > textureLoad(prior, vec2i(in.position.xy), 0)) { return o; }
   // where the ray comes into the model's box at all: the solid is left open there
   let w0 = (u.lo.xyz - ro) / rd; let w1 = (u.hi.xyz - ro) / rd; let first = min(w0, w1);
   let outside = tn <= max(max(first.x, first.y), max(first.z, 0.0)) + u.depth.x;
@@ -509,11 +532,11 @@ fn cross_box(in: Box) -> Crossed {
   o.normal = normalize(n);
   return o;
 }
-struct Found { @location(0) hit: vec4f, @builtin(frag_depth) depth: f32 }
+struct Found { @location(0) hit: vec4f, @location(1) tint: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn boxed(in: Box) -> Found {
   let o = cross_box(in);
   if (!o.hit) { discard; }
-  return Found(vec4f(o.normal, o.along), deep(o.at));
+  return Found(vec4f(o.normal, o.along), body.tint, deep(o.at));
 }
 `
 
@@ -629,21 +652,36 @@ fn inside(p: vec2f, a: vec4f, b: vec4f) -> f32 {
 // ---- Drawing ----
 
 let device, context, format, bound, layout, uniforms, depth, model = null, timer = null
-// How the model is drawn: at first by the one shader compiled for the whole of it, which is
-// ready soonest, and then cut into regions with a short shader each (lib/region.ml),
-// which draw a large model several times faster. More regions draw faster and take
-// longer to make ready.
-const most = 512, few = 32
+// How the model is drawn: at first by the one shader compiled for the whole of it, which
+// for a small model is ready soonest, and then body by body, each cut into regions with
+// a short shader each (lib/region.ml), which draw a large model many times faster. No
+// more than [few] shaders are being compiled at once.
+const few = 32
 // the switches that are kept from one visit to the next, in the browser's own store for this page
 const kept = (() => { try { return JSON.parse(localStorage.getItem('mk52')) ?? {} } catch { return {} } })()
 const keep = (key, value) => { kept[key] = value; try { localStorage.setItem('mk52', JSON.stringify(kept)) } catch { /* not kept: the switch works all the same */ } }
 // whether each face has a colour of its own and what is picked out is shown, or the object is drawn alone in one colour
 let faces = kept.faces !== false
-// the regions the model in front is drawn by, once it has them and, where faces are shown, its compiled shader can give their hits a face
-const cut = () => model && (!told(model) || model.compiled?.faced || model.large) ? model.regions ?? null : null  // none after the card was lost (readied)
-// what the regions find, a pixel: a picture of numbers; what it is read through, alone and beside
-// a model's own gates; and the pipeline that makes the picture of it with faces not shown
-let hits, found = null, relayed, unfaced
+// The other picture of a model, Mesh: each of its bodies drawn from triangles the kernel
+// made of it (cli/scene.ml), which the graphics card turns however large the model.
+// Nothing in it reads the model's field: no faces, no cut, nothing measured or clicked.
+let asMesh = kept.mesh === true
+// each body's triangles on the graphics card, by the number the kernel keeps them by:
+// null while they are on their way
+const solids = new Map()
+// each body's regions on the graphics card, compiled, by the number the kernel keeps
+// them by: null while they are on their way
+const cuts = new Map()
+// How many of a model's bodies the page has the regions of.
+const carved = m => m.bodies.filter(b => cuts.get(b.regions)).length
+// Whether the model in front is drawn by its bodies' regions: when it has every body's;
+// and before that by those it has, where its one shader is not there to draw the whole
+// of it meanwhile. Never after the card was lost (readied).
+const cut = () => { const n = model?.bodily ? carved(model) : 0; return n > 0 && (n == model.bodies.length || !model.compiled?.pipeline) }
+// what the regions find, a pixel: a picture of numbers, and each pixel's body's colour; what
+// those are read through; what a body's boxes read its colour through; and the pipeline that
+// makes the picture of them with faces not shown
+let hits, found = null, relayed, unfaced, ofBody, behind, bodily
 // the pipeline for the boxes of what is solid all through: a model() that is below zero everywhere
 let solid
 // what a shader that reads no table of gates is given: the uniforms, and a table of nothing
@@ -685,8 +723,11 @@ async function graphics() {
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   layout = device.createPipelineLayout({ bindGroupLayouts: [bound] })
   uniforms = device.createBuffer({ size: 416, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-  hits = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }] })
+  hits = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   relayed = device.createPipelineLayout({ bindGroupLayouts: [bound, hits] })
+  ofBody = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { hasDynamicOffset: true, minBindingSize: 16 } }] })
+  behind = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }] })
+  bodily = device.createPipelineLayout({ bindGroupLayouts: [bound, ofBody, behind] })
   const reads = device.createShaderModule({ code: shared + framing + reaching })
   unfaced = device.createRenderPipeline({ layout: relayed, vertex: { module: reads, entryPoint: 'whole' }, fragment: { module: reads, entryPoint: 'unfaced', targets: [{ format }] },
                                           depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' } })
@@ -740,7 +781,7 @@ async function regained(lost) {
   if (losses > 1) { said = `The graphics card was lost to the page again${lostTo}. Load the page again.`; panel(); return }
   try {
     // nothing made with the card that was lost is of use to the new one
-    plainly.made = null; cube.made = null; meshes.clear(); pipes.clear(); found = null; depth = null
+    plainly.made = null; cube.made = null; meshes.clear(); solids.clear(); cuts.clear(); pipes.clear(); found = null; depth = null
     for (const kind of [lines, dots]) { kind.buffer = null; kind.count = 0 }
     await graphics()
     written = null; follow(); lay()
@@ -774,13 +815,14 @@ function sized() {
   if (depth && canvas.width == w && canvas.height == h) return
   canvas.width = w; canvas.height = h
   depth?.destroy()
-  depth = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+  depth = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
   draw()
 }
 
 // A model as the page holds it: what each way of drawing needs of it, made when that
 // way is first asked for.
-const held = (s, name) => ({ name, view: `&solo=${s.solo}&hide=${s.hidden.join(',')}`, off: new Uint32Array(32), source: s.shader, large: s.shader.length > heavy, gates: s.gates, colours: s.features.filter(f => f.colour), compiled: null, regions: null, assets: [], boards: [] })
+const held = (s, name) => ({ name, view: `&solo=${s.solo}&hide=${s.hidden.join(',')}`, off: new Uint32Array(32), source: s.shader, large: s.shader.length > heavy, gates: s.gates, colours: s.features.filter(f => f.colour), compiled: null, regions: null, assets: [], boards: [],
+                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, colour: b.colour ?? [0.7, 0.7, 0.7] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
 // A model's one shader is long to compile where it is long: a second or two for each
 // million characters, on one core. One longer than this is not compiled for marching
 // at all, while the model has regions: its first picture is by them (readied).
@@ -796,9 +838,9 @@ function painted(features) {
   return texture
 }
 
-// Whether a model's picture needs its face or its feature at every pixel: for the faces'
-// colours, or for the parts'. Where it needs neither, the regions' hits are enough.
-const told = m => faces || m.colours.length > 0
+// Whether a model's picture needs its face at every pixel, which its one shader says:
+// with Faces. Without, the regions' hits are enough: a body's colour is the body's.
+const told = () => faces
 
 // A mesh by its number, asked of the server the first time: six numbers a vertex (its
 // point, its normal), then the triangles' corners (lib/asset.ml).
@@ -806,12 +848,69 @@ const meshed = id => {
   if (!meshes.has(id)) meshes.set(id, (async () => {
     const answer = await fetch('/asset?id=' + id)
     if (!answer.ok) throw new Error(answer.status == 404 ? 'The page is served by an older mk52 than it is: mk52 stop, then mk52 open, in the design folder.' : await answer.text())
-    const data = await answer.arrayBuffer(), [vertices, corners] = new Uint32Array(data, 0, 2)
-    const kept = (usage, from, bytes) => { const b = device.createBuffer({ size: Math.max(4, bytes), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data, from, bytes); return b }
-    return { vertices: kept(GPUBufferUsage.VERTEX, 8, 24 * vertices), corners: kept(GPUBufferUsage.INDEX, 8 + 24 * vertices, 4 * corners), count: corners }
+    return carried(await answer.arrayBuffer())
   })())
   return meshes.get(id)
 }
+// A mesh as the server gives it, put on the graphics card.
+function carried(data) {
+  const [vertices, corners] = new Uint32Array(data, 0, 2)
+  const kept = (usage, from, bytes) => { const b = device.createBuffer({ size: Math.max(4, bytes), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data, from, bytes); return b }
+  return { vertices: kept(GPUBufferUsage.VERTEX, 8, 24 * vertices), corners: kept(GPUBufferUsage.INDEX, 8 + 24 * vertices, 4 * corners), count: corners }
+}
+
+// A model's bodies made ready as triangles, for Mesh. The kernel is asked to mesh those
+// it has not yet: seconds for most, a minute or two for a body with much fine detail,
+// once. Each is taken as it comes to be there, and is drawn from then on. A body the
+// page has already, from the model as it was before a save, is not asked for again.
+// Asked for once a model.
+const solidified = m => m.solidifying ??= (async () => {
+  // where each body is and its colour, as an asset's instance is told: in the world's own frame
+  m.tints = device.createBuffer({ size: Math.max(60, 60 * m.bodies.length), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(m.tints, 0, new Float32Array(m.bodies.flatMap(b => [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, ...b.colour])))
+  m.unmeshed = await fetched(m, m.bodies.map(b => b.mesh), solids, async answer => carried(await answer.arrayBuffer()))
+})()
+// What the kernel keeps of a model's bodies (cli/scene.ml), by the numbers [wanted], taken
+// into [store]: their triangles, or with [more] their regions. The kernel is asked to
+// make what it has not yet, and each is taken with [take] as it comes to be there. What
+// the page has already, from the model as it was before a save, is not asked for again.
+// What could not be made comes back.
+async function fetched(m, wanted, store, take, more = '') {
+  const older = 'The page is served by an older mk52 than it is, which does not keep a model\'s bodies: mk52 stop, then mk52 open, in the design folder.'
+  if (wanted.some(id => !id)) throw new Error(older)
+  wanted = [...new Set(wanted)]
+  const taken = async id => {
+    store.set(id, null)
+    try {
+      const answer = await fetch('/body?id=' + id)
+      if (!answer.ok) throw new Error(await answer.text())
+      store.set(id, await take(answer))
+    } catch (e) { store.delete(id); throw e }
+    if (m == model || m == coming) { status(); redraw() }
+  }
+  // those that are made by now, of the ones the page has not
+  const there = async () => {
+    const answer = await fetch('/meshed')
+    if (!answer.ok) throw new Error(answer.status == 404 ? older : await answer.text())
+    const have = new Set(await answer.json())
+    await Promise.all(wanted.filter(id => have.has(id) && !store.has(id)).map(taken))
+  }
+  await there()
+  if (wanted.every(id => store.has(id))) return []
+  let answered = false
+  const all = fetch('/bodies' + about(m.name, m.view + more)).then(async r => { if (!r.ok) throw new Error(await r.text()); return r.json() }).finally(() => { answered = true })
+  all.catch(() => {})  // said where it is waited for
+  while (!answered && !m.gone) { await new Promise(done => setTimeout(done, 600)); await there() }
+  const failed = (await all).failed
+  await there()
+  return failed
+}
+// That asked for, and what goes wrong with it said.
+const meshing = m => solidified(m).catch(e => { if (m == model || m == coming) said = e.message }).then(() => { if (m == model) { status(); changed() } })
+// A model made ready for the picture that is wanted of it: its triangles, or its shader.
+const pictured_as = m => asMesh ? meshing(m) : readied(m).catch(e => { if (m == model) said = e.message }).then(() => { if (m == model) { status(); changed() } })
+// How many of a model's bodies the page has as triangles.
+const meshedOf = m => m.bodies.filter(b => solids.get(b.mesh)).length
 
 // What a model shows from outside, ready to draw: for each mesh, where every instance of
 // it is and its colour, fifteen numbers each (the frame's three axes, its origin, the colour).
@@ -868,86 +967,82 @@ async function boarded(m, name) {
   } catch { m.boards = [] }
 }
 
-// For drawing by regions: the kernel's cut of the model (lib/region.ml), each shader of
-// it compiled, and the boxes on the graphics card, six numbers each, sorted by shader so
-// that a shader's are drawn in one go. Asked for once a model.
-const regioned = m => m.cutting ??= (async () => {
-  const answer = await fetch('/regions' + about(m.name, `${m.view}&most=${most}`))
-  if (!answer.ok) throw new Error(answer.status == 404 ? 'The page is served by an older mk52 than it is: mk52 stop, then mk52 open, in the design folder.' : await answer.text())
-  const made = await answer.json(), count = made.regions.length / 7, shader = r => made.regions[7 * r + 6]
-  if (m.gone) return  // the model was let go of meanwhile: its shaders are not compiled for nothing
-  const boxes = new Float32Array(6 * count), runs = []
-  Array.from({ length: count }, (_, r) => r).sort((a, b) => shader(a) - shader(b)).forEach((r, i) => {
-    boxes.set(made.regions.slice(7 * r, 7 * r + 6), 6 * i)
-    if (runs[runs.length - 1]?.shader == shader(r)) runs[runs.length - 1].count++
-    else runs.push({ shader: shader(r), first: i, count: 1 })
-  })
-  // The shaders are compiled a few at a time. A large assembly's are a hundred megabytes
-  // of text, and all at once that is more than the browser's side of the graphics card
-  // may take; and a model let go of meanwhile is not compiled to the end for nothing.
-  const r = { count, runs, drawn: [] }
-  m.ahead = { done: 0, of: made.shaders.length }
-  for (let i = 0; i < made.shaders.length; i += few) {
-    r.drawn.push(...await Promise.all(made.shaders.slice(i, i + few).map(s => piped(s.text))))
-    if (m.gone) return
-    m.ahead.done = r.drawn.length
-    if (m == model || m == coming) status()
-  }
-  // of the pipelines kept, the longest unused go
-  while (pipes.size > spare) pipes.delete(pipes.keys().next().value)
-  // the regions' boxes, and after them the cells that are solid all through: seven numbers
-  // each, the last the body it is inside, and a body's cells one after another
-  const inside = c => made.solid[7 * c + 6], solid = Array.from({ length: made.solid.length / 7 }, (_, c) => c).sort((a, b) => inside(a) - inside(b))
-  const cells = new Float32Array(6 * solid.length)
-  r.solid = []
-  solid.forEach((c, i) => {
-    cells.set(made.solid.slice(7 * c, 7 * c + 6), 6 * i)
-    if (r.solid[r.solid.length - 1]?.body == inside(c)) r.solid[r.solid.length - 1].count++
-    else r.solid.push({ body: inside(c), first: count + i, count: 1 })
-  })
-  r.buffer = device.createBuffer({ size: Math.max(24, boxes.byteLength + cells.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  device.queue.writeBuffer(r.buffer, 0, boxes)
-  device.queue.writeBuffer(r.buffer, boxes.byteLength, cells)
-  m.regions = r
+// For drawing by regions: each of the model's bodies cut on its own by the kernel
+// (cli/scene.ml, cut_alone), its shaders compiled and its boxes on the graphics card. A
+// body's are kept by a number made of its graph, there and here: so after a save only
+// the body whose code changed is cut and compiled again, and the rest of the model is
+// drawn at once. Asked for once a model.
+const carve = m => m.carving ??= (async () => {
+  // each body's colour, where its boxes' shaders read it: one binding, moved from body to body
+  m.tinting = device.createBuffer({ size: 256 * m.bodies.length, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const tints = new Float32Array(64 * m.bodies.length)
+  m.bodies.forEach((b, i) => tints.set([...b.colour, 1], 64 * i))
+  device.queue.writeBuffer(m.tinting, 0, tints)
+  m.bodily = device.createBindGroup({ layout: ofBody, entries: [{ binding: 0, resource: { buffer: m.tinting, size: 16 } }] })
+  m.uncut = await fetched(m, m.bodies.map(b => b.regions), cuts, async answer => bodied(await answer.json()), '&regions=1')
+  // of the pipelines kept, the longest unused go: some two models' worth stay
+  const used = m.bodies.reduce((n, b) => n + (cuts.get(b.regions)?.runs.length ?? 0), 0)
+  while (pipes.size > Math.max(spare, 2 * used)) pipes.delete(pipes.keys().next().value)
+  if (m.uncut.length) throw new Error(`${m.uncut.length} of its bodies could not be cut into regions. The first: ${m.uncut[0].said}`)
 })()
 
-// A region's shader compiled into its pipeline, kept by its text. A model built again
-// mostly asks for the same ones: the kernel numbers a program's registers within it, so
-// a cell that needs what it needed before has the same text, and is not compiled twice.
-// The latest used are last, and some three assemblies' worth are kept.
-const pipes = new Map(), spare = 1600
-function piped(text) {
-  let made = pipes.get(text)
-  if (made) pipes.delete(text)
+// A body's regions as the kernel gives them, ready to draw: its boxes, six numbers each,
+// sorted by shader so that a shader's are drawn in one go, and after them the cells
+// that are solid all through; and every shader compiled.
+async function bodied(made) {
+  const count = made.regions.length / 7, shader = r => made.regions[7 * r + 6]
+  const boxes = new Float32Array(6 * count + made.solid.length), runs = []
+  Array.from({ length: count }, (_, r) => r).sort((a, b) => shader(a) - shader(b)).forEach((r, i) => {
+    const box = made.regions.slice(7 * r, 7 * r + 6), last = runs[runs.length - 1]
+    boxes.set(box, 6 * i)
+    // a shader's boxes, and the box they are all in: for drawing the nearest first (draw)
+    if (last?.shader == shader(r)) { last.count++; for (const k of [0, 1, 2]) { last.lo[k] = Math.min(last.lo[k], box[k]); last.hi[k] = Math.max(last.hi[k], box[3 + k]) } }
+    else runs.push({ shader: shader(r), first: i, count: 1, lo: box.slice(0, 3), hi: box.slice(3) })
+  })
+  boxes.set(made.solid, 6 * count)
+  const drawn = await Promise.all(made.shaders.map(piped))
+  const buffer = device.createBuffer({ size: Math.max(24, boxes.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(buffer, 0, boxes)
+  // with a cut, the solid cells are drawn like a shader's boxes, by the shader that is below zero all over
+  if (made.solid.length) runs.push({ pipeline: solid, first: count, count: made.solid.length / 6, lo: made.lo, hi: made.hi, cells: true })
+  return { buffer, runs: runs.map(run => ({ ...run, pipeline: run.pipeline ?? drawn[run.shader] })) }
+}
+
+// A region's shader compiled into its pipeline, kept by the number the kernel makes of
+// its text. A body cut again mostly asks for the same ones: the kernel numbers a
+// program's registers within it, so a cell that needs what it needed before has the
+// same text, and is not compiled twice. The latest used are last. They are compiled a
+// few at a time: an assembly's are tens of megabytes of text, and all at once that is
+// more than the browser's side of the graphics card may take.
+const pipes = new Map(), spare = 1600, turns = []
+let compiling = 0
+function piped(s) {
+  let made = pipes.get(s.number)
+  if (made) pipes.delete(s.number)
   else {
-    const module = device.createShaderModule({ code: shared + text + framing + boxing })
-    made = device.createRenderPipelineAsync(boxed(module)).catch(async e => {
-      pipes.delete(text)
-      const wrong = (await module.getCompilationInfo()).messages.find(m => m.type == 'error')
-      throw new Error(wrong ? `A region's shader does not compile: ${wrong.message} (line ${wrong.lineNum})` : e.message)
-    })
+    made = (async () => {
+      if (compiling >= few) await new Promise(turn => turns.push(turn))
+      compiling++
+      try {
+        const module = device.createShaderModule({ code: shared + s.text + framing + boxing })
+        return await device.createRenderPipelineAsync(boxed(module)).catch(async e => {
+          const wrong = (await module.getCompilationInfo()).messages.find(m => m.type == 'error')
+          throw new Error(wrong ? `A region's shader does not compile: ${wrong.message} (line ${wrong.lineNum})` : e.message)
+        })
+      } finally { compiling--; turns.shift()?.() }
+    })()
+    made.catch(() => pipes.delete(s.number))
   }
-  pipes.set(text, made)
+  pipes.set(s.number, made)
   return made
 }
 
 // A pipeline for a shader of boxes: where the surface is, for a pixel of one of its boxes.
 const boxed = module => ({
-  layout, primitive: { cullMode: 'front' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+  layout: bodily, primitive: { cullMode: 'front' }, depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
   vertex: { module, entryPoint: 'box', buffers: [{ stepMode: 'instance', arrayStride: 24, attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }, { shaderLocation: 1, offset: 12, format: 'float32x3' }] }] },
-  fragment: { module, entryPoint: 'boxed', targets: [{ format: 'rgba32float' }] },
+  fragment: { module, entryPoint: 'boxed', targets: [{ format: 'rgba32float' }, { format: 'rgba8unorm' }] },
 })
-
-// Every region's box, each through its shader's pipeline; and with a cut, the solid
-// cells' boxes, for the solid cut open: those of the bodies that are not switched [off].
-function boxes(pass, r, off) {
-  pass.setVertexBuffer(0, r.buffer)
-  if (section.on && r.solid.length) {
-    pass.setPipeline(solid)
-    for (const run of r.solid) if (!(off[run.body >> 5] >>> (run.body & 31) & 1)) pass.draw(36, run.count, 0, run.first)
-  }
-  for (const run of r.runs) { pass.setPipeline(r.drawn[run.shader]); pass.draw(36, run.count, 0, run.first) }
-}
 
 // Where faces are shown, the compiled shader made a second time over:
 // to give a face to the hits the regions find.
@@ -957,26 +1052,29 @@ const faceable = module => device.createRenderPipelineAsync({
 })
 const facing = m => m.facing ??= (m.early ?? faceable(m.compiled.module)).then(pipeline => { m.compiled.faced = pipeline })
 
-// A model made ready to draw. The one compiled shader comes first: it is ready sooner.
-// The regions follow, and take over the drawing when they are there.
+// A model made ready to draw. A small model's one compiled shader comes first: it is
+// ready sooner. Its bodies' regions follow, and take over the drawing when they are
+// all there.
 async function readied(m) {
   const after = made => made.then(() => { if (m == model) { status(); changed() } }).catch(e => { if (m == model) { said = e.message; status() } })
-  // the regions are asked of the kernel at once, while the one shader is compiled
-  const regions = losses ? null : regioned(m)
-  // A large model that comes in place of one on the screen is ready when its regions
-  // are: they draw it. Its one shader is compiled beside them, and only for what gives
-  // their hits a face, not for marching: that is one long compiling the less, and the
-  // picture that is there stays meanwhile. Until the faces are there the new one is
-  // without them, and without colours. With nothing on the screen yet, or if the regions
-  // cannot be made, the model is made ready as a small one is: marched first.
-  if (m.large && regions && model) {
-    const faces = compiled(m).then(() => told(m) && facing(m))
-    faces.catch(() => {})  // said by [after], if the regions are made
-    if (await regions.then(() => true, () => false)) { if (!m.gone) after(faces); return }
+  // the bodies' regions are asked of the kernel at once
+  const bodies = losses ? null : carve(m)
+  // A large model is not marched whole: its one shader is long to compile, the longest
+  // thing there is to wait for, and a picture by it is slow. It is compiled only for
+  // Faces, beside the bodies, to give their hits a face; until then they are drawn in
+  // their colours. In place of a model on the screen it is ready when every body's
+  // regions are, which after a save is when the bodies that changed are cut and
+  // compiled: the picture that is there stays meanwhile. With nothing on the screen yet
+  // it is ready at once, and its bodies are drawn as they come. If its bodies cannot be
+  // cut, it is made ready as a small one is: marched.
+  if (m.large && bodies) {
+    if (told()) after(compiled(m).then(() => facing(m)))
+    if (!model || m == model) { bodies.catch(() => after(marched(m))); return }
+    if (await bodies.then(() => true, () => false)) return
   }
-  regions?.catch(() => {})  // what goes wrong with them is said below
+  bodies?.catch(() => {})  // what goes wrong with them is said below
   await marched(m)
-  if (regions) after(Promise.all([regions, told(m) && facing(m)]))
+  if (bodies) after(Promise.all([bodies, told() && facing(m)]))
 }
 
 // For the compiled shader: the kernel's own text for the model compiled, and its gates'
@@ -1009,7 +1107,7 @@ const marched = m => m.marching ??= compiled(m).then(async () => {
 // What a compiled shader is given: the uniforms, the table of its gates, its colours.
 const given = c => c.given ??= device.createBindGroup({ layout: bound, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: c.texture.createView() }, { binding: 2, resource: c.paint.createView() }] })
 
-function dropped(m) { if (m) m.gone = true; m?.assets.forEach(a => a.instances.destroy()); m?.boards.forEach(b => { b.instances.destroy(); b.frame.destroy(); b.bodies.destroy() }); m?.regions?.buffer.destroy(); m?.compiled?.texture.destroy(); m?.compiled?.paint.destroy() }
+function dropped(m) { if (m) m.gone = true; m?.tints?.destroy(); m?.assets.forEach(a => a.instances.destroy()); m?.boards.forEach(b => { b.instances.destroy(); b.frame.destroy(); b.bodies.destroy() }); m?.tinting?.destroy(); m?.compiled?.texture.destroy(); m?.compiled?.paint.destroy() }
 
 // Where the cut is along its axis: where it was put, kept inside the model's box.
 const cutAt = () => { const lo = scene.lo[section.axis], hi = scene.hi[section.axis]; return Math.min(hi, Math.max(lo, section.at ?? 0.5 * (lo + hi))) }
@@ -1028,7 +1126,7 @@ function uniformed(w, h, back, off) {
   f.set(p.eye, 0); f.set(p.forward, 4); f.set(p.right, 8); f.set(p.up, 12)
   f.set(scene.lo, 16); f.set(scene.hi, 20); f.set(back, 24); f.set([...grid.lo, grid.cell], 28)
   f.set([w, h, tanHalf, scene.step], 32); f.set([p.diagonal * 2e-4, p.near, p.far], 36)
-  n.set(grid.cells, 40); n.set([feature, last(feature), face, +faces], 44)
+  n.set(grid.cells, 40); n.set([feature, last(feature), face, +(faces && !asMesh)], 44)
   f.set(projection(p, w / h), 48); f.set([p.diagonal * 1.5e-3, density(), +off.some(Boolean)], 64); f.set(plane(), 68)
   new Uint32Array(f.buffer).set(off, 72)
   return f
@@ -1053,7 +1151,10 @@ function draw() {
   if (!device || !depth) return
   const w = canvas.width, h = canvas.height
   const back = getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(v => v / 255)
-  const c = model?.compiled, r = cut(), ready = scene && (r || c?.pipeline)
+  const c = model?.compiled, r = cut(), marchable = r || c?.pipeline
+  // from triangles: with Mesh, and on the way out of it until the whole model can be marched
+  const solidly = scene && model?.tints && (asMesh || !(c?.pipeline || (r && carved(model) == model.bodies.length)))
+  const ready = scene && (solidly || marchable)
   const timing = timer && !timer.reading && ready
   const whole = sharp == 1
   const encoder = device.createCommandEncoder()
@@ -1062,19 +1163,46 @@ function draw() {
   if (ready) model.off = switched() ?? model.off
   if (ready) device.queue.writeBuffer(uniforms, 0, uniformed(w, h, back, model.off))
   // by regions the picture is two passes: the regions find each pixel's hit, then the compiled shader gives it its face
-  const finding = ready && r
+  const finding = ready && !solidly && r
   if (finding) {
     if (found?.width != w || found.height != h) {
       found?.destroy()
+      found?.tinted.destroy(); found?.prior.destroy()
       found = device.createTexture({ size: [w, h], format: 'rgba32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
-      found.read = device.createBindGroup({ layout: hits, entries: [{ binding: 0, resource: found.createView() }] })
+      found.tinted = device.createTexture({ size: [w, h], format: 'rgba8unorm', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING })
+      found.prior = device.createTexture({ size: [w, h], format: 'depth32float', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING })
+      found.read = device.createBindGroup({ layout: hits, entries: [{ binding: 0, resource: found.createView() }, { binding: 1, resource: found.tinted.createView() }] })
+      found.behind = device.createBindGroup({ layout: behind, entries: [{ binding: 0, resource: found.prior.createView() }] })
     }
-    const first = encoder.beginRenderPass({
-      colorAttachments: [{ view: found.createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
-      depthStencilAttachment: { view: depth.createView(), depthLoadOp: 'clear', depthStoreOp: 'store', depthClearValue: 1 },
-      ...(timing ? { timestampWrites: { querySet: timer.queries, beginningOfPassWriteIndex: 0 } } : {}),
+    // Every shader's boxes of every body that is shown, the nearest the eye first, in
+    // passes: before each, how deep the picture is so far is copied for its boxes to
+    // read, and a box behind that is not marched (boxing, prior). A pass has half as
+    // many again as the one before: the first few boxes are most of what hides the rest.
+    const p = placed(), f = p.forward, eye = dot(p.eye, f), units = []
+    model.bodies.forEach((b, i) => {
+      const made = cuts.get(b.regions)
+      if (!made || model.off[i >> 5] >>> (i & 31) & 1) return
+      for (const run of made.runs) if (!run.cells || section.on) units.push([Math.min(run.lo[0] * f[0], run.hi[0] * f[0]) + Math.min(run.lo[1] * f[1], run.hi[1] * f[1]) + Math.min(run.lo[2] * f[2], run.hi[2] * f[2]) - eye, i, made, run])
     })
-    first.setBindGroup(0, plainly()); boxes(first, r, model.off); first.end()
+    units.sort((a, b) => a[0] - b[0])
+    const begin = (first, timed) => encoder.beginRenderPass({
+      colorAttachments: [found, found.tinted].map(texture => ({ view: texture.createView(), loadOp: first ? 'clear' : 'load', storeOp: 'store', clearValue: [0, 0, 0, 0] })),
+      depthStencilAttachment: { view: depth.createView(), depthLoadOp: first ? 'clear' : 'load', depthStoreOp: 'store', depthClearValue: 1 },
+      ...(timed ? { timestampWrites: { querySet: timer.queries, beginningOfPassWriteIndex: 0 } } : {}),
+    })
+    begin(true, timing).end()
+    for (let from = 0, many = 1; from < units.length; from += many, many = Math.ceil(1.5 * many)) {
+      encoder.copyTextureToTexture({ texture: depth }, { texture: found.prior }, [w, h])
+      const some = begin(false)
+      some.setBindGroup(0, plainly()); some.setBindGroup(2, found.behind)
+      let body = -1
+      for (const [, i, made, run] of units.slice(from, from + many)) {
+        // the body's colour beside, and its boxes
+        if (i != body) { body = i; some.setBindGroup(1, model.bodily, [256 * i]); some.setVertexBuffer(0, made.buffer) }
+        some.setPipeline(run.pipeline); some.draw(36, run.count, 0, run.first)
+      }
+      some.end()
+    }
   }
   const pass = encoder.beginRenderPass({
     colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [...back, 1] }],
@@ -1082,7 +1210,17 @@ function draw() {
     ...(timing ? { timestampWrites: { querySet: timer.queries, ...(finding ? {} : { beginningOfPassWriteIndex: 0 }), endOfPassWriteIndex: 1 } } : {}),
   })
   if (ready) {
-    if (r) { const asks = told(model) && c?.faced; pass.setBindGroup(0, asks ? given(c) : plainly()); pass.setBindGroup(1, found.read); pass.setPipeline(asks ? c.faced : unfaced); pass.draw(3) }
+    // each body that is meshed and not switched off, as an asset is drawn: either hides the other, by depth
+    if (solidly) {
+      pass.setBindGroup(0, plainly()); pass.setPipeline(mounted); pass.setVertexBuffer(1, model.tints)
+      model.bodies.forEach((b, i) => {
+        const made = solids.get(b.mesh)
+        if (!made?.count || model.off[i >> 5] >>> (i & 31) & 1) return
+        pass.setVertexBuffer(0, made.vertices); pass.setIndexBuffer(made.corners, 'uint32')
+        pass.drawIndexed(made.count, 1, 0, 0, i)
+      })
+    }
+    else if (r) { const asks = told() && c?.faced; pass.setBindGroup(0, asks ? given(c) : plainly()); pass.setBindGroup(1, found.read); pass.setPipeline(asks ? c.faced : unfaced); pass.draw(3) }
     else { pass.setBindGroup(0, given(c)); pass.setPipeline(c.pipeline); pass.draw(3) }
     pass.setBindGroup(0, plainly())
     if (show.assets) for (const a of model.assets) {
@@ -1282,14 +1420,14 @@ const mounting = (m, s) => assembled(m, s.assets.filter(a => !outOf(s, a.feature
 // built again, what is alone, taken out and picked out is found again by its key. The
 // kernel is asked again where what it gave cannot show what is now to be shown
 // (switched): the numbers moved, or the person changed it meanwhile.
-let viewing = 0
+let settled = 0  // the last asking that came to its end with none after it: while it is not the latest, what is shown is being made
 // [basis]: the features the numbers in [view] are of.
 async function take(name, view, basis = scene?.name == name ? scene.features : null) {
   const mine = ++taking
   const stale = () => mine != taking || current != name
   const again = s => !switched(s) && viewed() != view
   const before = basis && keys(basis)
-  viewing++; status()
+  status()
   try {
     const r = await fetch('/scene' + about(name, view))
     if (stale()) return
@@ -1305,12 +1443,19 @@ async function take(name, view, basis = scene?.name == name ? scene.features : n
     if (stale()) return
     const ready = held(s, name)
     coming = ready
-    await Promise.all([readied(ready), mounting(ready, s), s.boards ? boarded(ready, name) : null])
+    // with Mesh the model's shader is not made: its bodies' triangles are asked for, and drawn as they come
+    if (asMesh) meshing(ready)
+    await Promise.all([asMesh ? null : readied(ready), mounting(ready, s), s.boards ? boarded(ready, name) : null])
     // a later one was asked for meanwhile, or the person moved on
     if (stale()) { dropped(ready); return }
     dropped(model)
     model = ready; scene = s; edges = found
     still = null
+    // Mesh may have been switched while it was made ready
+    if (asMesh || !(ready.bodily || ready.compiled?.pipeline)) pictured_as(ready)
+    // of the bodies' triangles the page has, those the model in front has no more go
+    for (const [id, made] of solids) if (made && !ready.bodies.some(b => b.mesh == id)) { solids.delete(id); made.vertices.destroy(); made.corners.destroy() }
+    for (const [id, made] of cuts) if (made && !ready.bodies.some(b => b.regions == id)) { cuts.delete(id); made.buffer.destroy() }
     // what was picked out may be gone from the model as it is now
     if (!s.features.some(f => f.id == feature)) feature = 0
     face = -1
@@ -1318,7 +1463,7 @@ async function take(name, view, basis = scene?.name == name ? scene.features : n
     lay(); panel(); changed()
     if (again(s)) take(name, viewed())
   } catch (e) { if (mine == taking && current == name) { said = e.message; status() } }
-  finally { if (mine == taking) coming = null; viewing--; status() }
+  finally { if (mine == taking) { coming = null; settled = mine } status() }
 }
 
 // What is shown changed by the person. Where the model in front shows it by its
@@ -1356,7 +1501,7 @@ function deselect() { feature = 0; face = -1; picked = null; started = null; spe
 
 // A click at a point of the picture: what is there.
 async function pick(x, y) {
-  if (!scene) return
+  if (!scene || asMesh) return
   const name = current, p = placed()
   try {
     const hit = await (await fetch('/pick' + about(name, `${viewed()}&ray=${[...p.eye, ...ray(p, x, y)].join(',')}${section.on ? '&cut=' + plane().join(',') : ''}`))).json()
@@ -1533,10 +1678,13 @@ const ms = t => `${t < 10 ? t.toFixed(1) : Math.round(t)} ms`
 function status() {
   $('status').replaceChildren(...[
     (building || asking > 0) && el('div', {}, 'Building…'),
-    !building && !asking && viewing > 0 && el('div', {}, 'Making what is shown…' + (coming?.ahead ? ` Its regions: ${coming.ahead.done} of ${coming.ahead.of}.` : '')),
+    !building && !asking && taking != settled && el('div', {}, 'Making what is shown…' + (coming?.bodily ? ` Its bodies cut and compiled: ${carved(coming)} of ${coming.bodies.length}.` : '')),
     said && el('pre', { id: 'said' }, said),
-    !said && scene && cut() && told(model) && !model.compiled?.faced && el('div', {}, 'Drawn without faces or colours until its one shader is compiled.'),
-    !said && scene && model?.ahead && !cut() && el('div', {}, `Drawn by one shader while its regions, which draw faster, are made ready: ${model.ahead.done} of ${model.ahead.of}.`),
+    !said && !asMesh && scene && cut() && told() && !model.compiled?.faced && el('div', {}, 'Drawn in its parts\' colours, without faces, until its one shader is compiled.'),
+    !said && !asMesh && scene && model?.bodily && carved(model) < model.bodies.length && !model.uncut.length && el('div', {}, (cut() ? 'Its bodies are drawn as each is cut and compiled' : model.compiled?.pipeline ? 'Drawn by one shader while its bodies, which draw faster, are cut and compiled' : 'Its bodies are being cut and compiled') + `: ${carved(model)} of ${model.bodies.length}.`),
+    !said && !asMesh && scene && model?.tints && !(model.compiled?.pipeline || (cut() && carved(model) == model.bodies.length)) && el('div', {}, 'Drawn as a mesh until it can be marched.'),
+    !said && asMesh && model?.tints && !model.unmeshed.length && meshedOf(model) < model.bodies.length && el('div', {}, `Its bodies are being meshed, and each is drawn when it is: ${meshedOf(model)} of ${model.bodies.length} so far.`),
+    !said && asMesh && model?.unmeshed.length > 0 && el('pre', { className: 'bad' }, `${model.unmeshed.length} of its bodies could not be meshed, and are not drawn. The first: ${model.unmeshed[0].said}`),
     !said && losses > 0 && el('div', {}, `The graphics card was lost to the page once${lostTo}. Models are drawn the slower way since, by one shader. Loading the page again tries the faster way again.`),
     !said && scene && el('div', {}, `${scene.nodes} nodes, ${scene.selects} selects` + (took == null ? '' : ` · ${ms(took)} a picture`)),
     // an asset whose file could not be read
@@ -1556,8 +1704,26 @@ $('cutAt').oninput = () => { section.at = +$('cutAt').value; cutbar(); moving();
 $('cutNumber').onchange = () => { if ($('cutNumber').value !== '') section.at = +$('cutNumber').value; cutbar(); changed() }
 $('cutFlip').onclick = () => { section.flip = !section.flip; $('cutFlip').setAttribute('aria-pressed', section.flip); changed() }
 $('measuring').onclick = () => { measuring = !measuring; started = null; $('measuring').setAttribute('aria-pressed', measuring); canvas.classList.toggle('measuring', measuring); lay(); panel() }
+// Mesh: the model in front drawn from its bodies' triangles, or marched again. What reads
+// the model's field is switched off in it, and those buttons with it. Going back, the
+// triangles stay until the model's shader is ready.
+function tools() {
+  $('asMesh').setAttribute('aria-pressed', asMesh)
+  for (const [id, on] of [['faces', faces], ['cutting', section.on], ['measuring', measuring]]) { $(id).disabled = asMesh; $(id).setAttribute('aria-pressed', on && !asMesh) }
+  canvas.classList.toggle('measuring', measuring)
+}
+$('asMesh').onclick = () => {
+  asMesh = !asMesh
+  keep('mesh', asMesh)
+  if (asMesh) { section.on = false; measuring = false; started = null; spelt = null; picked = null; face = -1 }
+  tools()
+  // the model in front made ready for it; one still being made ready for the other picture is asked for again
+  if (model) pictured_as(model)
+  else if (current) take(current, viewed())
+  lay(); panel(); changed()
+}
+tools()
 // Faces changes what a model needs made ready: set, kept, and the model in front made ready for it.
-$('faces').setAttribute('aria-pressed', faces)
 $('faces').onclick = async () => {
   faces = !faces
   keep('faces', faces)

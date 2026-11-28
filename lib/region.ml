@@ -52,8 +52,9 @@ let text = function At r when r < 0 -> [| "p.x"; "p.y"; "p.z" |].(-1 - r) | At r
 (* What an evaluation needs where the selects are decided as [state] says. Arithmetic
    on numbers alone is done here. The program's registers are numbered as they are
    filled, so two cells that need the same thing have the same program, whatever else
-   the model holds. *)
-let program (p : P.t) (f : Joined.found) state =
+   the model holds. Without [switched] no body is read through a switch: for a body cut
+   on its own ([lone]), which the page leaves out by not drawing it. *)
+let program ?(switched = true) (p : P.t) (f : Joined.found) state =
   (* what each of the model's registers comes to, of those reached *)
   let values = Array.make (Array.length p.code) (Number 0.) and walked = Bytes.make p.nodes '\000' and steps = ref [] and filled = ref 0 in
   let fresh s = steps := (!filled, s) :: !steps; incr filled; At (!filled - 1) in
@@ -61,7 +62,7 @@ let program (p : P.t) (f : Joined.found) state =
   (* a node as a union that joins bodies takes it: a body through its switch, once *)
   let shown = Array.make (Array.length f.bodies) None in
   let taken n =
-    match f.of_node.(n) with
+    match if switched then f.of_node.(n) else -1 with
     | -1 -> values.(p.last.(n))
     | b -> ( match shown.(b) with Some v -> v | None -> let v = fresh (Shown (b, values.(p.last.(n)))) in shown.(b) <- Some v; v)
   in
@@ -136,6 +137,13 @@ let written (g : program) =
 
 (* ---- The cut ---- *)
 
+(* A model as one body, whatever it is: what a body of a model is when it is cut on its
+   own (cli/scene.ml), each body its own regions and none of them reading a switch. *)
+let lone (p : P.t) : Joined.found =
+  let of_node = Array.make p.nodes (-1) in
+  of_node.(p.root) <- 0;
+  { bodies = [| { node = p.root; over = []; inside = [] } |]; of_node; joins = Bytes.make p.nodes '\000' }
+
 type region = { lo : float array; hi : float array; shader : int  (** which of the shaders is its program *) }
 
 type t = {
@@ -159,7 +167,7 @@ type found = Surface of cell | Solid of int list | Air
    The eight cells a cell is cut into are worked out on several cores at once (Par), each
    with a context of its own; so are the programs' texts. [c] is used for the first
    cell alone. *)
-let cut ?(most = 256) ?(depth = 6) (p : P.t) (f : Joined.found) c ~lo ~hi =
+let cut ?switched ?(most = 256) ?(depth = 6) (p : P.t) (f : Joined.found) c ~lo ~hi =
   let side = Array.fold_left Float.max 0. (Array.map2 ( -. ) hi lo) in
   let top at size = Array.mapi (fun a v -> Float.min hi.(a) (v +. size)) at in
   let solid = ref [] in
@@ -167,7 +175,7 @@ let cut ?(most = 256) ?(depth = 6) (p : P.t) (f : Joined.found) c ~lo ~hi =
     let r = (0.5 *. sqrt 3. *. size) +. (1e-3 *. side) in
     let state, _, surface = Octree.prune ~joins:f.joins p c parent (Array.map (fun v -> v +. (0.5 *. size)) at) r in
     let region () =
-      let made = program p f state in
+      let made = program ?switched p f state in
       (* the area it shows: its two longer sides *)
       let sides = List.sort compare (Array.to_list (Array.map2 ( -. ) (top at size) at)) in
       Surface { at; size; level; state; made; cost = float (Array.length made.steps) *. List.nth sides 1 *. List.nth sides 2 }
@@ -222,4 +230,4 @@ let cut ?(most = 256) ?(depth = 6) (p : P.t) (f : Joined.found) c ~lo ~hi =
       cells
       (Par.map (fun k -> written k.made) cells)
   in
-  { regions = Array.of_list regions; solid = Array.of_list (List.rev !solid); shaders = Array.of_list (List.rev !shaders); total = Array.length (program p f whole).steps }
+  { regions = Array.of_list regions; solid = Array.of_list (List.rev !solid); shaders = Array.of_list (List.rev !shaders); total = Array.length (program ?switched p f whole).steps }

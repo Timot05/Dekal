@@ -18,6 +18,11 @@
      GET  /regions?name=&solo=&most= the model cut into at most so many regions, a shader
                                      each (mk52 regions)
      GET  /asset?id=                 something a model shows from outside, as triangles
+     GET  /bodies?name=&solo=&hide=  the model's bodies meshed, those that are not yet (mk52
+                                     bodies), or with &regions= each cut into regions:
+                                     answered when they all are
+     GET  /meshed                    the bodies that are meshed or cut, by their numbers
+     GET  /body?id=                  a body as triangles, or its regions
      GET  /edges?name=               its edges and corners, or null
      GET  /pick?name=&solo=&ray=     what a ray hits (mk52 pick): ox,oy,oz,dx,dy,dz; with cut=nx,ny,nz,off,
                                      in the picture as that plane cuts it
@@ -150,6 +155,12 @@ let answer port r =
   in
   (* what is shown, as the command takes it: 3, or 3:5,8 *)
   let view () = string_of_int (solo ()) ^ match hidden () with [] -> "" | h -> ":" ^ String.concat "," (List.map string_of_int h) in
+  (* a mesh's number goes into a path: hexadecimal digits *)
+  let number k =
+    let id = param k in
+    if id = "" || not (String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) id) then refuse "400 Bad Request" "not a mesh's number";
+    id
+  in
   let json = "application/json" in
   let asked args = match run args with true, printed, _ -> (json, printed) | false, printed, err -> refuse "500 Internal Server Error" (String.trim (printed ^ err)) in
   let file path = try read path with Sys_error _ -> refuse "404 Not Found" "not there" in
@@ -161,10 +172,19 @@ let answer port r =
   | "GET", "/regions" ->
       let most = match int_of_string_opt (param "most") with Some n when n >= 1 && n <= 4096 -> n | _ -> refuse "400 Bad Request" "most is a number of regions" in
       asked [ "regions"; name (); view (); string_of_int most ]
-  | "GET", "/asset" ->
-      let id = param "id" in
-      if id = "" || not (String.for_all (function '0' .. '9' | 'a' .. 'f' -> true | _ -> false) id) then refuse "400 Bad Request" "not an asset's number";
-      ("application/octet-stream", file (Place.asset id))
+  | "GET", "/asset" -> ("application/octet-stream", file (Place.asset (number "id")))
+  | "GET", "/bodies" -> asked ([ "bodies"; name (); view () ] @ if List.mem_assoc "regions" r.query then [ "regions" ] else [])
+  | "GET", "/meshed" ->
+      let made f = List.find_map (fun kind -> if Filename.check_suffix f kind then Some (Json.Str (Filename.chop_suffix f kind)) else None) [ ".mesh"; ".regions" ] in
+      (json, Json.to_string (Json.Arr (List.filter_map made (Array.to_list (Sys.readdir (Filename.dirname (Place.body "")))))))
+  | "GET", "/body" ->
+      (* its triangles or its regions: the two are kept by different numbers *)
+      let id = number "id" in
+      let path = if Sys.file_exists (Place.cut id) then Place.cut id else Place.body id in
+      let made = file path in
+      (* asked for: kept a while longer (Scene.bodies) *)
+      (try Unix.utimes path 0. 0. with Unix.Unix_error _ -> ());
+      ("application/octet-stream", made)
   | "GET", "/boards" -> asked [ "board"; name (); "scene" ]
   | "GET", "/edges" -> (json, try read (Place.edges (name ())) with Sys_error _ -> "null")
   | "GET", "/pick" ->

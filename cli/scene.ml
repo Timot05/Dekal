@@ -200,14 +200,241 @@ let asset (a : Asset.placed) =
   let mesh = try made (); [ ("mesh", Json.Str id) ] with Failure why | Sys_error why -> [ ("said", Json.Str (Printf.sprintf "%s: %s" a.path why)) ] in
   Json.Obj ([ ("name", Json.Str a.name); ("feature", int a.feature); ("colour", colour a.colour) ] @ frame @ mesh)
 
+(* ---- The bodies as triangles ----
+
+   The page's other picture of a model (web/view.html, Mesh): each of its bodies
+   (Joined) drawn from triangles, which a graphics card turns however large the model,
+   where a ray marched through a large model's field is slow. A body is meshed alone
+   (Surface), to a tolerance for looking at, and its triangles are kept in a file named
+   by a number made of its graph: a body whose code did not change has the same number
+   after a rebuild, and is not meshed again. *)
+
+(* How far a triangle may be from the surface, for looking at: millimetres. Half of it
+   takes a third longer; twice it is little quicker on a body with fine detail. *)
+let viewing = 0.2
+
+(* A graph as a number: the same for the same solid, whatever numbers its nodes were
+   given and whichever features made them. Asked of several graphs, what they share is
+   read once. *)
+let numbered () =
+  let exprs = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 in
+  let kept memo id make = match Hashtbl.find_opt memo id with Some d -> d | None -> let d = Digest.string (make ()) in Hashtbl.replace memo id d; d in
+  let rec expr (e : Expr.t) =
+    kept exprs e.id (fun () ->
+        match e.node with
+        | Expr.X i -> Printf.sprintf "x%d" i
+        | K v -> Printf.sprintf "k%h" v
+        | Slot i -> Printf.sprintf "s%d" i
+        | U (op, a) -> Printf.sprintf "u%d" (Hashtbl.hash op) ^ expr a
+        | B (op, a, b) -> Printf.sprintf "b%d" (Hashtbl.hash op) ^ expr a ^ expr b)
+  in
+  let rec node (g : Graph.t) =
+    kept nodes g.id (fun () ->
+        Printf.sprintf "%h %h " g.lip g.jump
+        ^
+        match g.node with
+        | Graph.Piece p -> "p" ^ expr p.field ^ p.name
+        | Apply a -> "a" ^ (match a.naming with Keep i -> Printf.sprintf "k%d" i | Made s -> "m" ^ s | Joined s -> "j" ^ s | Unnamed -> "u") ^ "\000" ^ expr a.formula ^ String.concat "" (Array.to_list (Array.map node a.inputs))
+        | Select s -> Printf.sprintf "s%b %h " s.smooth s.step ^ node s.guard ^ node s.le ^ node s.gt)
+  in
+  node
+
+(* What a body's triangles are good for besides its graph: the kernel's code that turns
+   a graph into them, and the tolerance. Not the whole kernel (Place.kernel): a change
+   to a sketch or a circuit board is no reason to mesh every body again, and where it
+   changes a body, that body's graph is another. *)
+let meshing =
+  lazy
+    (let code = List.map (fun f -> try Digest.file (Filename.concat (Place.home ()) ("lib/" ^ f ^ ".ml")) with Sys_error _ -> "") [ "expr"; "graph"; "prog"; "octree"; "extract"; "surface"; "asset" ] in
+     String.concat "" code ^ Printf.sprintf "%h 1" viewing)
+
+(* Each body's own graph, in the bodies' order: where the walk down from the model's
+   root, through the unions that join them, comes to it. *)
+let graphs (graph : Graph.t) (p : Prog.t) (found : Joined.found) =
+  let of_body = Array.make (Array.length found.bodies) None and seen = Hashtbl.create 64 in
+  let rec go (g : Graph.t) =
+    if not (Hashtbl.mem seen g.id) then begin
+      Hashtbl.replace seen g.id ();
+      match (Hashtbl.find_opt p.index g.id, g.node) with
+      | Some n, Graph.Select s when Joined.joins found n -> go s.le; go s.gt
+      | Some n, _ when found.of_node.(n) >= 0 -> of_body.(found.of_node.(n)) <- Some g
+      | _ -> ()
+    end
+  in
+  go graph;
+  of_body
+
+(* A body cut into regions on its own, for the page's marched picture (below): the
+   regions a body, and one more to every so many operations of a long one, up to the most.
+   The same numbers as the product's own view of the synth has (assembly/view/view.py),
+   which is where drawing an assembly body by body was seen to be fast. *)
+let regions_a_body = 48
+let regions_most = 384
+let operations_a_region = 50
+
+(* A body of fewer operations than this has one shader for all its regions, the whole
+   of it: a region's own would be little shorter, and each is a shader more for the
+   browser to compile. Nearly half the synth's bodies are that small. *)
+let short = 100
+
+(* What a body's regions are good for besides its graph: the code that cuts and writes
+   them, and those numbers. *)
+let cutting =
+  lazy
+    (let code = List.map (fun f -> try Digest.file (Filename.concat (Place.home ()) ("lib/" ^ f ^ ".ml")) with Sys_error _ -> "") [ "expr"; "graph"; "prog"; "octree"; "extract"; "shader"; "joined"; "region" ] in
+     String.concat "" code ^ Printf.sprintf "%d %d %d %d 2" regions_a_body regions_most operations_a_region short)
+
+(* Each body of a view with the numbers its triangles and its regions are kept by. *)
+let meshes graph p bodies =
+  let number = numbered () in
+  let by stamp g = Digest.to_hex (Digest.string (number g ^ Lazy.force stamp)) in
+  Array.map (Option.map (fun g -> (g, by meshing g, by cutting g))) (graphs graph p bodies)
+
+(* A body's surface as triangles for the page (Asset.mesh), to within [viewing], in the
+   model's box. A vertex is there once for each piece of surface it is seen in, with
+   which way that piece faces at it: the field's own slope a little way into the
+   triangle, so a curved face is lit as curved and a crease stays sharp. *)
+let triangles (m : Emit.t) (g : Graph.t) =
+  let edges = Extract.extract ~fit:true ~depth:6 ~lo:m.lo ~hi:m.hi g in
+  let s = Surface.mesh ~fit:true ~tol:viewing ~lo:m.lo ~hi:m.hi g edges in
+  let p = Prog.compile g in
+  let c = Prog.ctx p in
+  let tree = Octree.build p c ~lo:m.lo ~hi:m.hi ~depth:5 in
+  let index = Hashtbl.create (2 * Array.length s.points) and points = ref [] and normals = ref [] and count = ref 0 in
+  let corners =
+    Array.map
+      (fun (a, b, c') ->
+        let pa = s.points.(a) and pb = s.points.(b) and pc = s.points.(c') in
+        let flat = Extract.cross (Extract.sub pb pa) (Extract.sub pc pa) in
+        let corner v =
+          let at = s.points.(v) in
+          let x = Array.mapi (fun i q -> q +. (0.02 *. (pa.(i) +. pb.(i) +. pc.(i) -. (3. *. q)))) at in
+          let r = Prog.eval p c (Octree.state tree x) x in
+          match Hashtbl.find_opt index (v, r.part) with
+          | Some k -> k
+          | None ->
+              (* the field's slope, or the triangle's own way where the field has none *)
+              let n = if Extract.norm r.d.g > 0. && Extract.dot r.d.g flat >= 0. then r.d.g else flat in
+              let long = Extract.norm n in
+              points := at :: !points;
+              normals := (if long > 0. then Extract.scale (1. /. long) n else [| 0.; 0.; 1. |]) :: !normals;
+              Hashtbl.replace index (v, r.part) !count;
+              incr count;
+              !count - 1
+        in
+        let a = corner a in
+        let b = corner b in
+        [| a; b; corner c' |])
+      s.triangles
+  in
+  let flat l = Array.concat (List.rev l) in
+  { Asset.points = flat !points; normals = flat !normals; triangles = Array.concat (Array.to_list corners) }
+
+(* A body cut into regions on its own, as the page takes it: its box, each shader's text
+   with a number made of it and how many operations it is, each region as seven numbers (where its box starts
+   and ends, which shader is its own), and the cells that are solid all through as six,
+   for where a picture is cut. The cut is of the body's own box, drawn in onto it, so a
+   small part of a large assembly has as many regions as a large one. No shader reads
+   a switch: the page leaves a body out by not drawing its boxes. *)
+let cut_alone (m : Emit.t) (g : Graph.t) =
+  let p = Prog.compile g in
+  let c = Prog.ctx p in
+  let lo, hi = Extract.fitted p c ~lo:m.lo ~hi:m.hi in
+  let one = Region.lone p in
+  let whole = Region.program ~switched:false p one (Prog.whole p) in
+  let operations = Array.length whole.steps in
+  let more = min regions_most (operations / operations_a_region) in
+  let r = Region.cut ~switched:false ~most:(if more > regions_a_body * 3 / 2 then more else regions_a_body) p one c ~lo ~hi in
+  let shaders = if operations < short then [| (whole, Region.written whole) |] else r.shaders in
+  Json.to_string
+    (Json.Obj
+       [ ("operations", int operations); ("lo", vec lo); ("hi", vec hi);
+         ("shaders", Json.Arr (Array.to_list (Array.map (fun ((made : Region.program), text) -> Json.Obj [ ("number", Json.Str (Digest.to_hex (Digest.string text))); ("text", Json.Str text); ("operations", int (Array.length made.steps)) ]) shaders)));
+         ("regions", Json.Arr (List.concat_map (fun (g : Region.region) -> List.map num (Array.to_list g.lo @ Array.to_list g.hi) @ [ int (if operations < short then 0 else g.shader) ]) (Array.to_list r.regions)));
+         ("solid", Json.Arr (List.concat_map (fun (lo, hi, _) -> List.map num (Array.to_list lo @ Array.to_list hi)) (Array.to_list r.solid))) ])
+
+(* The bodies of a view meshed, or with [cut] cut into regions, those that are not yet, each written where the page asks
+   for it (Place.body, Place.cut). The work is shared among as many processes as there are cores,
+   the largest bodies first: a process each and not a core each of one process (Par),
+   since the mesher makes much that is soon thrown away, and the cores of one process
+   wait on each other to clear it. A body is marked while it is meshed, with the process
+   that is at it, so no two are at one: these, or another command's, the page having
+   asked again after a save. What cannot be meshed is noted with why, and not tried
+   again; it is said, and the rest is there. A file no page has asked for in two weeks
+   is removed. *)
+let bodies ?(cut = false) name view =
+  let m, _, (graph, p, found) = drawn name view in
+  let place = if cut then Place.cut else Place.body in
+  let old = Unix.gettimeofday () -. (14. *. 86400.) in
+  let dir = Filename.dirname (Place.body "") in
+  Array.iter (fun f -> let f = Filename.concat dir f in try if (Unix.stat f).st_mtime < old then Sys.remove f with Unix.Unix_error _ | Sys_error _ -> ()) (Sys.readdir dir);
+  (* each number once: two bodies may be the same solid *)
+  let by = Hashtbl.create 64 in
+  Array.iter (Option.iter (fun ((g : Graph.t), mesh, regions) -> Hashtbl.replace by (if cut then regions else mesh) g)) (meshes graph p found);
+  let wanted = List.sort (fun (a, _, _) (b, _, _) -> compare b a) (Hashtbl.fold (fun id g l -> ((Prog.compile g).nodes, id, g) :: l) by []) in
+  let failed id = place id ^ ".failed" in
+  let settled id = Sys.file_exists (place id) || Sys.file_exists (failed id) in
+  let written path text =
+    let tmp = Printf.sprintf "%s.%d" path (Unix.getpid ()) in
+    Out_channel.with_open_bin tmp (fun oc -> output_string oc text);
+    Sys.rename tmp path
+  in
+  (* a body meshed, unless it is or another process is at it; with [wait], when that one is done *)
+  let rec make ~wait ((_, id, g) as body) =
+    let mark = place id ^ ".making" in
+    if not (settled id) then
+      match Unix.openfile mark [ Unix.O_CREAT; Unix.O_EXCL; Unix.O_WRONLY ] 0o600 with
+      | fd ->
+          let pid = string_of_int (Unix.getpid ()) in
+          ignore (Unix.write_substring fd pid 0 (String.length pid));
+          Unix.close fd;
+          Fun.protect
+            ~finally:(fun () -> try Sys.remove mark with Sys_error _ -> ())
+            (fun () ->
+              match if cut then cut_alone m g else Asset.written (triangles m g) with
+              | made -> written (place id) made
+              | exception (Failure why | Invalid_argument why | Sys_error why) -> written (failed id) why
+              | exception e -> written (failed id) (Printexc.to_string e))
+      | exception Unix.Unix_error (Unix.EEXIST, _, _) ->
+          if wait then begin
+            (* until the process at it is done, or is no more *)
+            let at_it () =
+              match int_of_string_opt (String.trim (In_channel.with_open_bin mark In_channel.input_all)) with
+              | Some pid -> ( try Unix.kill pid 0; true with Unix.Unix_error (Unix.ESRCH, _, _) -> false | Unix.Unix_error _ -> true)
+              | None -> Unix.gettimeofday () -. (Unix.stat mark).st_mtime < 5.
+              | exception (Sys_error _ | Unix.Unix_error _) -> false
+            in
+            while at_it () do Unix.sleepf 0.2 done;
+            if not (settled id) then ((try Sys.remove mark with Sys_error _ -> ()); make ~wait body)
+          end
+  in
+  let missing = List.filter (fun (_, id, _) -> not (settled id)) wanted in
+  let workers =
+    List.init (min Par.cores (List.length missing)) (fun _ ->
+        match Unix.fork () with
+        | 0 -> (try List.iter (make ~wait:false) missing with _ -> ()); Unix._exit 0
+        | pid -> pid)
+  in
+  List.iter (fun pid -> ignore (Unix.waitpid [] pid)) workers;
+  (* what another command had in hand as these went by *)
+  List.iter (make ~wait:true) missing;
+  let said = List.filter_map (fun (_, id, _) -> if Sys.file_exists (failed id) then Some (Json.Obj [ ("mesh", Json.Str id); ("said", Json.Str (try In_channel.with_open_bin (failed id) In_channel.input_all with Sys_error _ -> "")) ]) else None) wanted in
+  Json.Obj [ ("bodies", int (List.length wanted)); ("failed", Json.Arr said) ]
+
+(* ---- The model as the page draws it ---- *)
+
 (* How the page draws the model: its box, its features and its sketches, and the model
    itself as a shader of its own, with where that shader's gates are entered (Shader): a
    file of 32-bit words, little-endian, which the page asks the server for. [hidden]:
    the features taken out of the model itself, of those the view hides ([drawn]); and
    its bodies, each with the features that take it out whole and those inside it, for
-   the page to tell what else it switches off. *)
+   the page to tell what else it switches off, and with the number its triangles are
+   kept by and its part's colour, for the page's picture of triangles (below). *)
 let scene name view =
   let m, view, (graph, p, bodies) = drawn name view in
+  let meshes = meshes graph p bodies in
+  let kept b which = match meshes.(b) with Some (_, mesh, regions) -> Json.Str (if which then regions else mesh) | None -> Json.Null in
+  let painted b = match List.find_opt (fun (f : Graph.feature) -> f.fid = p.feature.(bodies.bodies.(b).node)) m.built.features with Some f -> colour (coloured m f) | None -> Json.Null in
   let s = Shader.model p bodies in
   let g = Shader.decisions p bodies (Prog.ctx p) s ~lo:m.lo ~hi:m.hi in
   Out_channel.with_open_bin (gates name view) (fun oc -> output_bytes oc g.table);
@@ -219,7 +446,7 @@ let scene name view =
       ("sketches", Json.Arr (List.map sketch m.built.sketches));
       ("assets", Json.Arr (List.map asset m.built.assets));
       ("boards", int (List.length m.built.boards));
-      ("bodies", Json.Arr (Array.to_list (Array.map (fun (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)) ]) bodies.bodies)));
+      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("colour", painted i) ]) bodies.bodies)));
       ("shader", Json.Str s.text);
       ("gates", Json.Obj [ ("lo", vec g.lo); ("cell", num g.cell); ("cells", Json.Arr (Array.to_list (Array.map int g.cells))); ("width", int Shader.width) ]) ]
 

@@ -7,7 +7,7 @@
 open Mk52
 module C = Circuit
 
-let usage = "mk52 board <model> [a board's name] [check [all] [fields] | picture [front|back|inner1|all] [width=2400] [window=x0,y0,x1,y1] | view]"
+let usage = "mk52 board <model> [a board's name] [check [all] [fields] | loops [front|back|inner1] [check] | gerber | picture [front|back|inner1|all] [width=2400] [window=x0,y0,x1,y1] | view]"
 
 let rec run name words =
   match words with
@@ -46,6 +46,72 @@ and one name words =
       if List.length colours <= 24 then List.iter (fun (net, (r, g, bl)) -> Printf.printf "%s is #%02x%02x%02x\n" net r g bl) colours
       else Printf.printf "%d nets, in %d colours taken in turn\n" (List.length colours) (Array.length C.Draw.palette);
       print_endline (full out)
+  | "loops" :: rest ->
+      (* a side's copper as closed loops of lines and arcs, found from its field (lib/circuit_loops.ml) *)
+      let checked = List.mem "check" rest in
+      let side, said =
+        match List.filter (( <> ) "check") rest with
+        | [] | [ "front" ] -> (C.Copper.Front, "front")
+        | [ "back" ] -> (C.Copper.Back, "back")
+        | [ w ] when Scanf.sscanf_opt w "inner%d" Fun.id <> None -> (C.Copper.Inner (Scanf.sscanf w "inner%d" Fun.id), w)
+        | _ -> failwith usage
+      in
+      let began = Unix.gettimeofday () in
+      let pieces, curves, inside, (found : C.Loops.found), pours = C.Loops.copper b side in
+      let round, about = List.partition (fun l -> C.Loops.area l > 0.) found.loops in
+      let spans = List.concat found.loops in
+      let arcs = List.length (List.filter (function C.Loops.Round _ -> true | C.Loops.Straight _ -> false) spans) in
+      let out = Place.under "boards" (Printf.sprintf "%s.%s.svg" file said) in
+      Out_channel.with_open_bin out (fun oc -> output_string oc (C.Loops.svg found.loops));
+      Printf.printf "%s, the %s: %d pieces of copper, whose outlines are %d curves, cut into %d stretches the field was asked about.\n" b.name (C.Copper.said side) pieces curves found.asked;
+      Printf.printf "Its edge is %d loops: %d round copper and %d round holes in it, of %d lines and %d arcs. %.4f mm2 of copper.\n" (List.length found.loops) (List.length round) (List.length about) (List.length spans - arcs) arcs
+        (List.fold_left (fun sum l -> sum +. C.Loops.area l) 0. found.loops);
+      List.iter
+        (fun (p : C.Loops.poured) ->
+          let kept, all = p.islands in
+          Printf.printf "%s is poured over it: %d island%s on the net%s, its edge %d loops.%s\n" p.net kept (if kept = 1 then "" else "s")
+            (if all > kept then Printf.sprintf ", %d that reached none of it left out" (all - kept) else "") (List.length p.edge) (if p.loose > 0 then Printf.sprintf " NOT CLOSED: %d runs." p.loose else "");
+          List.iteri (fun i ((ax, ay), (bx, by)) -> if i < 6 then Printf.printf "  from (%.6f, %.6f) it broke off at (%.6f, %.6f)\n" ax ay bx by) p.loose_at)
+        pours;
+      if found.loose > 0 then begin
+        Printf.printf "NOT CLOSED: %d runs of edge joined into no loop; the first of them:\n" found.loose;
+        List.iteri (fun i ((ax, ay), (bx, by)) -> if i < 6 then Printf.printf "  from (%.6f, %.6f) it broke off at (%.6f, %.6f)\n" ax ay bx by) found.loose_at
+      end;
+      Printf.printf "Found in %.2f s.\n" (Unix.gettimeofday () -. began);
+      if checked then begin
+        let asked, unlike = C.Loops.held_against ~inside found.loops in
+        Printf.printf "Held against the field at %d places thrown at random, half of them within 0.3 of the edge: %s.\n" asked
+          (if unlike = 0 then "the loops and the field say the same of every one" else Printf.sprintf "THEY DIFFER at %d" unlike)
+      end;
+      print_endline (full out)
+  | [ "gerber" ] ->
+      (* the board's files for whoever makes it (lib/circuit_gerber.ml), each picture read back and held against its field *)
+      let began = Unix.gettimeofday () in
+      let dir = Place.under "boards" (file ^ ".gerber") in
+      if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
+      let files = C.Gerber.files b in
+      Printf.printf "%s, for its maker: %d files in %s\n" b.name (List.length files) (full dir);
+      List.iter
+        (fun (f : C.Gerber.written) ->
+          Out_channel.with_open_bin (Filename.concat dir f.name) (fun oc -> output_string oc f.text);
+          let checked =
+            match f.inside with
+            | None -> ""
+            | Some inside ->
+                let painted = C.Gerber.read f.text in
+                let back = List.concat_map snd painted in
+                let asked, unlike = C.Loops.held_against ~inside ~says:(C.Gerber.dark_in painted) ~places:50_000 back in
+                Printf.sprintf ": %d loops%s; read back, it %s" (List.length f.loops) (if f.loose > 0 then Printf.sprintf ", %d RUNS NOT CLOSED" f.loose else "")
+                  (if List.length back <> List.length f.loops then Printf.sprintf "HAS %d LOOPS" (List.length back) else if unlike = 0 then Printf.sprintf "says what the field says at %d places" asked else Printf.sprintf "DIFFERS FROM THE FIELD at %d of %d places" unlike asked)
+          in
+          Printf.printf "  %-28s %s%s\n" f.name f.holds checked)
+        files;
+      (* one file to send, where the system has the means to pack it *)
+      let packed = dir ^ ".zip" in
+      (try Sys.remove packed with Sys_error _ -> ());
+      if Sys.command (Printf.sprintf "cd %s && zip -q -j %s %s >/dev/null 2>&1" (Filename.quote dir) (Filename.quote (full packed)) (String.concat " " (List.map (fun (f : C.Gerber.written) -> Filename.quote f.name) files))) = 0
+      then Printf.printf "Packed: %s\n" (full packed);
+      Printf.printf "Written in %.2f s. Not in these files: silkscreen, and anything the board's code does not say (a mask opened otherwise than round its pads).\n" (Unix.gettimeofday () -. began)
   | [ "view" ] ->
       let out = Place.under "boards" (file ^ ".html") in
       Out_channel.with_open_bin out (fun oc -> output_string oc (C.Page.write ~template:(Filename.concat (Place.home ()) "web/board.html") b));
