@@ -88,7 +88,7 @@ let model ?(least = 240) ?(shared = true) (p : P.t) (f : Joined.found) =
   let uses = Hashtbl.create 16 in
   if shared then Array.iter (fun (c : P.copy) -> Hashtbl.replace uses c.shape.id (1 + Option.value ~default:0 (Hashtbl.find_opt uses c.shape.id))) p.copies;
   let model_names = p in
-  let functions = Buffer.create 4096 and shapes = Hashtbl.create 16 in
+  let functions = Buffer.create 4096 and shapes = Hashtbl.create 16 and written = Hashtbl.create 16 in
   (* A program written out: the model's, or with [inner] a shape's. What comes back is
      the text, the gates, the root's face, feature and value as text, and which of a
      row's words the text reads by name. *)
@@ -273,9 +273,18 @@ let model ?(least = 240) ?(shared = true) (p : P.t) (f : Joined.found) =
     | None ->
         let own = P.compile c.shape in
         let body, links, face, feat, value, _ = write ~inner:true own (none own) in
-        let s = { name = Printf.sprintf "shape%d" (Hashtbl.length shapes); links } in
-        Buffer.add_string functions
-          (Printf.sprintf "fn %s(p: vec3f, face: ptr<function, i32>, feat: ptr<function, i32>, gates: texture_2d<u32>, row: u32, gb: u32) -> f32 {\n%s  *face = %s;\n  *feat = %s;\n  return %s;\n}\n" s.name body face feat value);
+        (* two shapes built apart may be the same shape, a screw called for in two places:
+           what is written of them is then the same, and is there once *)
+        let text = Printf.sprintf "(p: vec3f, face: ptr<function, i32>, feat: ptr<function, i32>, gates: texture_2d<u32>, row: u32, gb: u32) -> f32 {\n%s  *face = %s;\n  *feat = %s;\n  return %s;\n}\n" body face feat value in
+        let s =
+          match Hashtbl.find_opt written text with
+          | Some s -> s
+          | None ->
+              let s = { name = Printf.sprintf "shape%d" (Hashtbl.length written); links } in
+              Buffer.add_string functions ("fn " ^ s.name ^ text);
+              Hashtbl.replace written text s;
+              s
+        in
         Hashtbl.replace shapes c.shape.id s;
         s
   in

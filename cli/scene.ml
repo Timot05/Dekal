@@ -441,7 +441,8 @@ let scene name view =
   let meshes = meshes graph p bodies in
   let kept b which = match meshes.(b) with Some (_, mesh, regions) -> Json.Str (if which then regions else mesh) | None -> Json.Null in
   let painted b = match List.find_opt (fun (f : Graph.feature) -> f.fid = p.feature.(bodies.bodies.(b).node)) m.built.features with Some f -> colour (coloured m f) | None -> Json.Null in
-  let s = Shader.model p bodies in
+  (* MK52_COPIES=0: every copy written out where it is, as before there were copies, to hold the one against the other *)
+  let s = Shader.model ~shared:(Sys.getenv_opt "MK52_COPIES" <> Some "0") p bodies in
   let g = Shader.decisions p bodies (Prog.ctx p) s ~lo:m.lo ~hi:m.hi in
   Out_channel.with_open_bin (gates name view) (fun oc -> output_bytes oc g.table);
   let faces = faces_of m p graph in
