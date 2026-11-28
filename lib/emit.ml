@@ -24,7 +24,13 @@ type built = {
 let rec coloured (features : Graph.feature list) (f : Graph.feature) =
   match f.colour with Some c -> Some c | None -> Option.bind (List.find_opt (fun (x : Graph.feature) -> x.fid = f.parent) features) (coloured features)
 
-let built graph = { graph; features = !Graph.features; sketches = List.rev !Sketch.drawn; assets = List.rev !Asset.shown; meant = List.rev !Clash.meant; boards = List.rev !Circuit_board.made }
+(* What was drawn or shown inside a shape that is copied (Graph.copies) was drawn once,
+   in the shape's own coordinates: it is there for each frame the shape sits in. *)
+let built graph =
+  let sits feature = match Graph.find_feature feature with Some { sits = _ :: _ as frames; _ } -> frames | _ -> [ Frame.identity ] in
+  let sketches = List.concat_map (fun (d : Sketch.drawn) -> List.map (fun at -> { d with frame = Frame.compose at d.frame }) (sits d.feature)) (List.rev !Sketch.drawn) in
+  let assets = List.concat_map (fun (a : Asset.placed) -> List.map (fun at -> { a with frame = Frame.compose at a.frame }) (sits a.feature)) (List.rev !Asset.shown) in
+  { graph; features = !Graph.features; sketches; assets; meant = List.rev !Clash.meant; boards = List.rev !Circuit_board.made }
 
 type t = { name : string; lo : float array; hi : float array; built : built }
 

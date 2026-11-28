@@ -519,6 +519,13 @@ let copies () =
   let s = Shader.model ~least:20 p (Joined.find p) and whole = Shader.model ~least:20 ~shared:false p (Joined.find p) and t = Shader.model ~least:20 q (Joined.find q) in
   check "copies: the shader writes the shape once and calls it for each" (count s.text "fn shape" = 1 && count s.text "shape0(" = 7 && String.length s.text < String.length whole.text / 2) (Printf.sprintf "%d functions, %d characters where written out is %d" (count s.text "fn shape") (String.length s.text) (String.length whole.text));
   check "copies: a shape inside a shape is a function that calls one" (count t.text "fn shape" = 2 && count t.text "shape0(" = 4 && count t.text "shape1(" = 3) (Printf.sprintf "%d functions" (count t.text "fn shape"));
+  (* a feature made inside the shape is made once, and is what it built in every copy *)
+  let parts = Graph.copies frames (fun () -> Graph.feature __POS__ "bolt" (fun () -> Graph.union (Graph.feature __POS__ "head" (fun () -> Sketch.extrude ~lo:0. ~hi:3. (square 3.))) (Solid.sphere "ball" (0., 0., 5.) 2.))) in
+  let feature name = List.find (fun (f : Graph.feature) -> f.fname = name) !Graph.features in
+  let whole = feature "bolt" and head = feature "head" in
+  same "a feature that is the shape is the copies together" (Option.get whole.result) (join parts);
+  same "a feature inside the shape is that part in every copy" (Option.get head.result) (join (List.map (fun frame -> Graph.within frame (fun () -> Sketch.extrude ~lo:0. ~hi:3. (square 3.))) frames));
+  check "copies: a feature made in the shape knows the frames it sits in" (List.length whole.sits = 6 && List.length head.sits = 6) (Printf.sprintf "%d and %d" (List.length whole.sits) (List.length head.sits));
   gated "copies" ~lo ~hi once 20;
   gated "copies inside copies" ~lo ~hi nested 20
 

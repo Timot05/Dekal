@@ -290,22 +290,44 @@ let cutting =
     (let code = List.map (fun f -> try Digest.file (Filename.concat (Place.home ()) ("lib/" ^ f ^ ".ml")) with Sys_error _ -> "") [ "expr"; "graph"; "prog"; "octree"; "extract"; "shader"; "joined"; "region" ] in
      String.concat "" code ^ Printf.sprintf "%d %d %d %d 2" regions_a_body regions_most operations_a_region short)
 
+(* A body that is a copy (Graph.Copy) is its shape in a frame, and what is kept of it is
+   kept of the shape, in the shape's own coordinates: so the copies of one shape are
+   meshed once and cut once between them, and the page draws what was made in each one's
+   frame. [solid]: the graph that is meshed and cut, the shape of a copy or the body
+   itself; [frame]: where a copy's is. *)
+type kept = { solid : Graph.t; frame : Frame.t option; mesh : string; regions : string }
+
 (* Each body of a view with the numbers its triangles and its regions are kept by. *)
 let meshes graph p bodies =
   let number = numbered () in
   let by stamp g = Digest.to_hex (Digest.string (number g ^ Lazy.force stamp)) in
-  Array.map (Option.map (fun g -> (g, by meshing g, by cutting g))) (graphs graph p bodies)
+  Array.map
+    (Option.map (fun (g : Graph.t) ->
+         let solid, frame = match g.node with Graph.Copy c -> (c.shape, Some c.frame) | _ -> (g, None) in
+         { solid; frame; mesh = by meshing solid; regions = by cutting solid }))
+    (graphs graph p bodies)
+
+(* The model's box as a frame's own coordinates have it: the box that holds its eight
+   corners brought into the frame. A copy's shape is inside it, the copy being inside the
+   model's. *)
+let brought (frame : Frame.t option) lo hi =
+  match frame with
+  | None -> (lo, hi)
+  | Some f ->
+      let corners = List.init 8 (fun k -> Array.init 3 (fun a -> (if (k lsr a) land 1 = 0 then lo.(a) else hi.(a)) -. f.t.(a))) in
+      let local = List.map (fun (c : float array) -> Array.init 3 (fun j -> (f.r.(0).(j) *. c.(0)) +. (f.r.(1).(j) *. c.(1)) +. (f.r.(2).(j) *. c.(2)))) corners in
+      (Array.init 3 (fun a -> List.fold_left (fun m (c : float array) -> Float.min m c.(a)) infinity local), Array.init 3 (fun a -> List.fold_left (fun m (c : float array) -> Float.max m c.(a)) neg_infinity local))
 
 (* A body's surface as triangles for the page (Asset.mesh), to within [viewing], in the
    model's box. A vertex is there once for each piece of surface it is seen in, with
    which way that piece faces at it: the field's own slope a little way into the
    triangle, so a curved face is lit as curved and a crease stays sharp. *)
-let triangles (m : Emit.t) (g : Graph.t) =
-  let edges = Extract.extract ~fit:true ~depth:6 ~lo:m.lo ~hi:m.hi g in
-  let s = Surface.mesh ~fit:true ~tol:viewing ~lo:m.lo ~hi:m.hi g edges in
+let triangles ~lo ~hi (g : Graph.t) =
+  let edges = Extract.extract ~fit:true ~depth:6 ~lo ~hi g in
+  let s = Surface.mesh ~fit:true ~tol:viewing ~lo ~hi g edges in
   let p = Prog.compile g in
   let c = Prog.ctx p in
-  let tree = Octree.build p c ~lo:m.lo ~hi:m.hi ~depth:5 in
+  let tree = Octree.build p c ~lo ~hi ~depth:5 in
   let index = Hashtbl.create (2 * Array.length s.points) and points = ref [] and normals = ref [] and count = ref 0 in
   let corners =
     Array.map
@@ -342,10 +364,10 @@ let triangles (m : Emit.t) (g : Graph.t) =
    for where a picture is cut. The cut is of the body's own box, drawn in onto it, so a
    small part of a large assembly has as many regions as a large one. No shader reads
    a switch: the page leaves a body out by not drawing its boxes. *)
-let cut_alone (m : Emit.t) (g : Graph.t) =
+let cut_alone ~lo ~hi (g : Graph.t) =
   let p = Prog.compile g in
   let c = Prog.ctx p in
-  let lo, hi = Extract.fitted p c ~lo:m.lo ~hi:m.hi in
+  let lo, hi = Extract.fitted p c ~lo ~hi in
   let one = Region.lone p in
   let whole = Region.program ~switched:false p one (Prog.whole p) in
   let operations = Array.length whole.steps in
@@ -374,10 +396,11 @@ let bodies ?(cut = false) name view =
   let old = Unix.gettimeofday () -. (14. *. 86400.) in
   let dir = Filename.dirname (Place.body "") in
   Array.iter (fun f -> let f = Filename.concat dir f in try if (Unix.stat f).st_mtime < old then Sys.remove f with Unix.Unix_error _ | Sys_error _ -> ()) (Sys.readdir dir);
-  (* each number once: two bodies may be the same solid *)
+  (* each number once: two bodies may be the same solid, and the copies of a shape are; a
+     shape is made in the model's box as the first of its copies has it *)
   let by = Hashtbl.create 64 in
-  Array.iter (Option.iter (fun ((g : Graph.t), mesh, regions) -> Hashtbl.replace by (if cut then regions else mesh) g)) (meshes graph p found);
-  let wanted = List.sort (fun (a, _, _) (b, _, _) -> compare b a) (Hashtbl.fold (fun id g l -> ((Prog.compile g).nodes, id, g) :: l) by []) in
+  Array.iter (Option.iter (fun (k : kept) -> let id = if cut then k.regions else k.mesh in if not (Hashtbl.mem by id) then Hashtbl.replace by id (k.solid, brought k.frame m.lo m.hi))) (meshes graph p found);
+  let wanted = List.sort (fun (a, _, _) (b, _, _) -> compare b a) (Hashtbl.fold (fun id (g, box) l -> ((Prog.compile g).nodes, id, (g, box)) :: l) by []) in
   let failed id = place id ^ ".failed" in
   let settled id = Sys.file_exists (place id) || Sys.file_exists (failed id) in
   let written path text =
@@ -386,7 +409,7 @@ let bodies ?(cut = false) name view =
     Sys.rename tmp path
   in
   (* a body meshed, unless it is or another process is at it; with [wait], when that one is done *)
-  let rec make ~wait ((_, id, g) as body) =
+  let rec make ~wait ((_, id, (g, (lo, hi))) as body) =
     let mark = place id ^ ".making" in
     if not (settled id) then
       match Unix.openfile mark [ Unix.O_CREAT; Unix.O_EXCL; Unix.O_WRONLY ] 0o600 with
@@ -397,7 +420,7 @@ let bodies ?(cut = false) name view =
           Fun.protect
             ~finally:(fun () -> try Sys.remove mark with Sys_error _ -> ())
             (fun () ->
-              match if cut then cut_alone m g else Asset.written (triangles m g) with
+              match if cut then cut_alone ~lo ~hi g else Asset.written (triangles ~lo ~hi g) with
               | made -> written (place id) made
               | exception (Failure why | Invalid_argument why | Sys_error why) -> written (failed id) why
               | exception e -> written (failed id) (Printexc.to_string e))
@@ -439,7 +462,13 @@ let bodies ?(cut = false) name view =
 let scene name view =
   let m, view, (graph, p, bodies) = drawn name view in
   let meshes = meshes graph p bodies in
-  let kept b which = match meshes.(b) with Some (_, mesh, regions) -> Json.Str (if which then regions else mesh) | None -> Json.Null in
+  let kept b which = match meshes.(b) with Some (k : kept) -> Json.Str (if which then k.regions else k.mesh) | None -> Json.Null in
+  (* where a body that is a copy sits: what is kept of it is its shape's, to be drawn there *)
+  let sits b =
+    match meshes.(b) with
+    | Some { frame = Some fr; _ } -> Json.Obj [ ("o", vec fr.t); ("x", vec (Frame.direction fr [| 1.; 0.; 0. |])); ("y", vec (Frame.direction fr [| 0.; 1.; 0. |])); ("z", vec (Frame.direction fr [| 0.; 0.; 1. |])) ]
+    | _ -> Json.Null
+  in
   let painted b = match List.find_opt (fun (f : Graph.feature) -> f.fid = p.feature.(bodies.bodies.(b).node)) m.built.features with Some f -> colour (coloured m f) | None -> Json.Null in
   (* MK52_COPIES=0: every copy written out where it is, as before there were copies, to hold the one against the other *)
   let s = Shader.model ~shared:(Sys.getenv_opt "MK52_COPIES" <> Some "0") p bodies in
@@ -453,7 +482,7 @@ let scene name view =
       ("sketches", Json.Arr (List.map sketch m.built.sketches));
       ("assets", Json.Arr (List.map asset m.built.assets));
       ("boards", int (List.length m.built.boards));
-      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("colour", painted i) ]) bodies.bodies)));
+      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("frame", sits i); ("colour", painted i) ]) bodies.bodies)));
       ("shader", Json.Str s.text);
       ("gates", Json.Obj [ ("lo", vec g.lo); ("cell", num g.cell); ("cells", Json.Arr (Array.to_list (Array.map int g.cells))); ("width", int Shader.width) ]) ]
 

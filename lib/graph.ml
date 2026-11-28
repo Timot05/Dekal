@@ -61,6 +61,9 @@ type feature = {
   colour : Colour.t option;  (** its own: what is made inside it is that colour too, unless it has one of its own *)
   group : bool;
   mutable result : t option;  (** what it built; of a group, the features in it together *)
+  mutable sits : Frame.t list;
+      (** made inside a shape that is copied ([copies]): the frames the shape sits in, in
+          the world, where what was drawn or shown in it is drawn again. None: it is where it was built. *)
 }
 
 let features : feature list ref = ref []
@@ -91,7 +94,7 @@ let within frame build =
 let named ?frame ?colour ~group (file, line, _, _) fname build result =
   let run () =
     let colour = Option.map Colour.of_string colour in
-    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; group; result = None } in
+    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; group; result = None; sits = [] } in
     features := f :: !features;
     current := f.fid;
     Fun.protect ~finally:(fun () -> current := f.parent) (fun () ->
@@ -189,12 +192,26 @@ let alone build =
 let copy frame shape = mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame = Frame.compose !ambient frame })
 
 (* What [build] makes, made once, as it sits in each of [frames]. What Graph.within
-   gives frame by frame, [build] run again for each, but one shape. Only the solid is
-   there for each frame: what [build] draws or shows besides (a sketch, an asset) is there
-   once, where it was built. *)
+   gives frame by frame, [build] run again for each, but one shape.
+
+   A feature made inside is made once too, and is in every copy: what it built is that
+   in each of the frames, together, and it is told the frames ([sits]), for what was
+   drawn or shown in it (a sketch, an asset) to be there for each (Emit.built). *)
 let copies frames build =
+  let before = List.length !features in
   let shape = alone build in
-  List.map (fun frame -> copy frame shape) frames
+  let made = List.map (fun frame -> copy frame shape) frames in
+  let world = List.map (Frame.compose !ambient) frames in
+  let together = function [] -> None | first :: rest -> Some (List.fold_left union first rest) in
+  List.iter
+    (fun f ->
+      if f.fid > before then begin
+        (* the shape whole is the copies themselves, as the model has them; a part of it is that part in each frame *)
+        f.result <- Option.bind f.result (fun g -> together (if g == shape then made else List.map (fun frame -> mk ~lip:g.lip ~jump:g.jump (Copy { shape = g; frame })) world));
+        f.sits <- (if f.sits = [] then world else List.concat_map (fun outer -> List.map (Frame.compose outer) f.sits) world)
+      end)
+    !features;
+  made
 
 (* The copy [g] as a copy of [shape] instead, in the same frame. *)
 let again g shape =

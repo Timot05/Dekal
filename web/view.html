@@ -455,6 +455,12 @@ fn reached(at: vec4f) -> Reached {
 // ray, the nearest hit is the one kept, by depth. Space that holds no surface has no
 // region, and costs nothing.
 //
+// A body that is a copy of a shape (lib/graph.ml, Copy) has the shape's regions, which
+// are in the shape's own coordinates, and its frame beside its colour: its boxes are
+// drawn where the frame puts them, and a ray is brought into the frame to cross a box
+// and to ask model(). A frame keeps lengths, so how far along the ray a place is stays
+// as it was. A body that is no copy is in the world's own frame.
+//
 // Where the picture is cut, the solid cut open is the plane inside a region whose field
 // is below zero there; or inside one of the cells the kernel dropped for holding no
 // surface but kept as solid, each drawn as a box whose model() is below zero all over.
@@ -466,16 +472,24 @@ fn reached(at: vec4f) -> Reached {
 // that needs no model (unfaced), since a body's colour is known; with faces shown by
 // the model's one compiled shader, which says the face (faced).
 const boxing = `
-struct Body { tint: vec4f }
-@group(1) @binding(0) var<uniform> body: Body;  // the body whose boxes are drawn: its colour
+struct Body { tint: vec4f, x: vec4f, y: vec4f, z: vec4f, o: vec4f }
+@group(1) @binding(0) var<uniform> body: Body;  // the body whose boxes are drawn: its colour, and the frame its regions are in
+// A place of the world in the body's frame, and a direction.
+fn turned(d: vec3f) -> vec3f { return vec3f(dot(body.x.xyz, d), dot(body.y.xyz, d), dot(body.z.xyz, d)); }
+fn within(q: vec3f) -> vec3f { return turned(q - body.o.xyz); }
 @group(2) @binding(0) var prior: texture_depth_2d;  // how deep the picture is so far, with the bodies drawn before this one
 struct Box { @builtin(position) position: vec4f, @location(0) @interpolate(flat) lo: vec3f, @location(1) @interpolate(flat) hi: vec3f }
 // A box's twelve triangles, a corner by its three bits. Its far sides are the ones
 // drawn, so that it is there with the eye inside it too.
 @vertex fn box(@builtin(vertex_index) id: u32, @location(0) lo: vec3f, @location(1) hi: vec3f) -> Box {
   var corners = array<u32, 36>(0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6);
-  let c = corners[id];
-  return Box(u.project * vec4f(mix(lo, hi, vec3f(f32(c & 1u), f32((c >> 1u) & 1u), f32(c >> 2u))), 1.0), lo, hi);
+  // a frame that is a mirror image turns every triangle over: its corners are gone
+  // round the other way, so that the far sides are still the ones drawn
+  var corner = id;
+  if (dot(cross(body.x.xyz, body.y.xyz), body.z.xyz) < 0.0 && id % 3u > 0u) { corner = id - id % 3u + 3u - id % 3u; }
+  let c = corners[corner];
+  let own = mix(lo, hi, vec3f(f32(c & 1u), f32((c >> 1u) & 1u), f32(c >> 2u)));
+  return Box(u.project * vec4f(body.o.xyz + body.x.xyz * own.x + body.y.xyz * own.y + body.z.xyz * own.z, 1.0), lo, hi);
 }
 struct Crossed { hit: bool, at: vec3f, along: f32, normal: vec3f }
 fn cross_box(in: Box) -> Crossed {
@@ -483,7 +497,9 @@ fn cross_box(in: Box) -> Crossed {
   let uv = vec2f(2.0 * in.position.x - u.size.x, u.size.y - 2.0 * in.position.y) / u.size.y;
   let ro = u.eye.xyz;
   let rd = normalize(u.forward.xyz + u.size.z * (uv.x * u.right.xyz + uv.y * u.up.xyz));
-  let t0 = (in.lo - ro) / rd; let t1 = (in.hi - ro) / rd;
+  // the box is crossed in the body's frame, and so is the march: the same ray there
+  let start = within(ro); let way = turned(rd);
+  let t0 = (in.lo - start) / way; let t1 = (in.hi - start) / way;
   let nearer = min(t0, t1); let further = max(t0, t1);
   let into = max(max(nearer.x, nearer.y), max(nearer.z, 0.0));
   let out = min(min(further.x, further.y), further.z);
@@ -503,9 +519,9 @@ fn cross_box(in: Box) -> Crossed {
   var t = tn; var n = vec3f(0); var k = 0;
   var touching = false; var medium = 0.0;
   for (var i = 0; i < 200; i++) {
-    var q = ro + rd * t;
-    if (o.hit) { q = o.at + u.depth.x * taps[k]; }
-    let d = model(q);
+    var q = ro + rd * t; var own = start + way * t;
+    if (o.hit) { q = o.at + u.depth.x * taps[k]; own = within(q); }
+    let d = model(own);
     // through the cut and into the solid: the cut is what is seen, and it is said by a
     // distance below zero
     if (i == 0 && stretch.z == 1.0 && d < 0.0) { o.hit = true; o.at = q; o.along = -t; o.normal = u.cut.xyz; return o; }
@@ -725,7 +741,7 @@ async function graphics() {
   uniforms = device.createBuffer({ size: 416, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   hits = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   relayed = device.createPipelineLayout({ bindGroupLayouts: [bound, hits] })
-  ofBody = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { hasDynamicOffset: true, minBindingSize: 16 } }] })
+  ofBody = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { hasDynamicOffset: true, minBindingSize: 80 } }] })
   behind = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } }] })
   bodily = device.createPipelineLayout({ bindGroupLayouts: [bound, ofBody, behind] })
   const reads = device.createShaderModule({ code: shared + framing + reaching })
@@ -822,11 +838,14 @@ function sized() {
 // A model as the page holds it: what each way of drawing needs of it, made when that
 // way is first asked for.
 const held = (s, name) => ({ name, view: `&solo=${s.solo}&hide=${s.hidden.join(',')}`, off: new Uint32Array(32), source: s.shader, large: s.shader.length > heavy, gates: s.gates, colours: s.features.filter(f => f.colour), compiled: null, regions: null, assets: [], boards: [],
-                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, colour: b.colour ?? [0.7, 0.7, 0.7] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
+                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, frame: b.frame ?? upright, colour: b.colour ?? [0.7, 0.7, 0.7] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
 // A model's one shader is long to compile where it is long: a second or two for each
 // million characters, on one core. One longer than this is not compiled for marching
 // at all, while the model has regions: its first picture is by them (readied).
 const heavy = 1.5e6
+// The world's own frame: where a body is that is no copy of a shape. A copy has its
+// shape's triangles and regions, and the frame it sits in (cli/scene.ml).
+const upright = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], o: [0, 0, 0] }
 
 // The colours of some features as a row for the shader: at each one's number its colour,
 // and nothing (no colour: grey) at the numbers between.
@@ -865,9 +884,9 @@ function carried(data) {
 // page has already, from the model as it was before a save, is not asked for again.
 // Asked for once a model.
 const solidified = m => m.solidifying ??= (async () => {
-  // where each body is and its colour, as an asset's instance is told: in the world's own frame
+  // where each body is and its colour, as an asset's instance is told: its frame, the world's own unless it is a copy
   m.tints = device.createBuffer({ size: Math.max(60, 60 * m.bodies.length), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  device.queue.writeBuffer(m.tints, 0, new Float32Array(m.bodies.flatMap(b => [1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, ...b.colour])))
+  device.queue.writeBuffer(m.tints, 0, new Float32Array(m.bodies.flatMap(b => [...b.frame.x, ...b.frame.y, ...b.frame.z, ...b.frame.o, ...b.colour])))
   m.unmeshed = await fetched(m, m.bodies.map(b => b.mesh), solids, async answer => carried(await answer.arrayBuffer()))
 })()
 // What the kernel keeps of a model's bodies (cli/scene.ml), by the numbers [wanted], taken
@@ -973,12 +992,12 @@ async function boarded(m, name) {
 // the body whose code changed is cut and compiled again, and the rest of the model is
 // drawn at once. Asked for once a model.
 const carve = m => m.carving ??= (async () => {
-  // each body's colour, where its boxes' shaders read it: one binding, moved from body to body
+  // each body's colour and frame, where its boxes' shaders read them: one binding, moved from body to body
   m.tinting = device.createBuffer({ size: 256 * m.bodies.length, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const tints = new Float32Array(64 * m.bodies.length)
-  m.bodies.forEach((b, i) => tints.set([...b.colour, 1], 64 * i))
+  m.bodies.forEach((b, i) => tints.set([...b.colour, 1, ...b.frame.x, 0, ...b.frame.y, 0, ...b.frame.z, 0, ...b.frame.o, 0], 64 * i))
   device.queue.writeBuffer(m.tinting, 0, tints)
-  m.bodily = device.createBindGroup({ layout: ofBody, entries: [{ binding: 0, resource: { buffer: m.tinting, size: 16 } }] })
+  m.bodily = device.createBindGroup({ layout: ofBody, entries: [{ binding: 0, resource: { buffer: m.tinting, size: 80 } }] })
   m.uncut = await fetched(m, m.bodies.map(b => b.regions), cuts, async answer => bodied(await answer.json()), '&regions=1')
   // of the pipelines kept, the longest unused go: some two models' worth stay
   const used = m.bodies.reduce((n, b) => n + (cuts.get(b.regions)?.runs.length ?? 0), 0)
@@ -1182,7 +1201,9 @@ function draw() {
     model.bodies.forEach((b, i) => {
       const made = cuts.get(b.regions)
       if (!made || model.off[i >> 5] >>> (i & 31) & 1) return
-      for (const run of made.runs) if (!run.cells || section.on) units.push([Math.min(run.lo[0] * f[0], run.hi[0] * f[0]) + Math.min(run.lo[1] * f[1], run.hi[1] * f[1]) + Math.min(run.lo[2] * f[2], run.hi[2] * f[2]) - eye, i, made, run])
+      // how far off the nearest corner of a run's box is: the box is in the body's frame, so the way the eye looks is taken into it
+      const fr = b.frame, g = [dot(fr.x, f), dot(fr.y, f), dot(fr.z, f)], at = dot(fr.o, f) - eye
+      for (const run of made.runs) if (!run.cells || section.on) units.push([Math.min(run.lo[0] * g[0], run.hi[0] * g[0]) + Math.min(run.lo[1] * g[1], run.hi[1] * g[1]) + Math.min(run.lo[2] * g[2], run.hi[2] * g[2]) + at, i, made, run])
     })
     units.sort((a, b) => a[0] - b[0])
     const begin = (first, timed) => encoder.beginRenderPass({
