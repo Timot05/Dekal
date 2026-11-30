@@ -27,10 +27,10 @@ let rec coloured (features : Graph.feature list) (f : Graph.feature) =
 (* What was drawn or shown inside a shape that is copied (Graph.copies) was drawn once,
    in the shape's own coordinates: it is there for each frame the shape sits in. *)
 let built graph =
-  let sits feature = match Graph.find_feature feature with Some { sits = _ :: _ as frames; _ } -> frames | _ -> [ Frame.identity ] in
-  let sketches = List.concat_map (fun (d : Sketch.drawn) -> List.map (fun at -> { d with frame = Frame.compose at d.frame }) (sits d.feature)) (List.rev !Sketch.drawn) in
-  let assets = List.concat_map (fun (a : Asset.placed) -> List.map (fun at -> { a with frame = Frame.compose at a.frame }) (sits a.feature)) (List.rev !Asset.shown) in
-  { graph; features = !Graph.features; sketches; assets; meant = List.rev !Clash.meant; boards = List.rev !Circuit_board.made }
+  let sketches = List.concat_map (fun (d : Sketch.drawn) -> List.map (fun at -> { d with frame = Frame.compose at d.frame }) (Graph.sits d.scope)) (List.rev !Sketch.drawn) in
+  let assets = List.concat_map (fun (a : Asset.placed) -> List.map (fun at -> { a with frame = Frame.compose at a.frame }) (Graph.sits a.scope)) (List.rev !Asset.shown) in
+  let boards = List.concat_map (fun (b : Circuit_board.t) -> List.map (fun at -> { b with frame = Frame.compose at b.frame }) (Graph.sits b.scope)) (List.rev !Circuit_board.made) in
+  { graph; features = !Graph.features; sketches; assets; meant = List.rev !Clash.meant; boards }
 
 type t = { name : string; lo : float array; hi : float array; built : built }
 
@@ -40,7 +40,35 @@ let main build =
   set_binary_mode_out stdout true;
   Marshal.to_channel stdout (built graph) []
 
-let built_of ic : built = Marshal.from_channel ic
+(* A model read is from another program, which numbered its nodes and its formulas as
+   it made them; this one numbers its own from nothing. What it makes from here on is
+   numbered above everything in the model: whatever knows a node or a formula by its
+   number then never takes one of this program's for one of the model's. *)
+let above (b : built) =
+  let nodes = Hashtbl.create 1024 and formulas = Hashtbl.create 4096 in
+  let rec formula (e : Expr.t) =
+    if not (Hashtbl.mem formulas e.id) then begin
+      Hashtbl.replace formulas e.id ();
+      Expr.counter := max !Expr.counter e.id;
+      match e.node with Expr.U (_, a) -> formula a | B (_, a, c) -> formula a; formula c | X _ | K _ | Slot _ -> ()
+    end
+  in
+  let rec node (g : Graph.t) =
+    if not (Hashtbl.mem nodes g.id) then begin
+      Hashtbl.replace nodes g.id ();
+      Graph.counter := max !Graph.counter g.id;
+      match g.node with
+      | Graph.Piece p -> formula p.field
+      | Apply a -> formula a.formula; Array.iter node a.inputs
+      | Select s -> node s.guard; node s.le; node s.gt
+      | Copy c -> node c.shape
+    end
+  in
+  node b.graph;
+  List.iter (fun (f : Graph.feature) -> Option.iter node f.result; List.iter node f.each) b.features;
+  b
+
+let built_of ic : built = above (Marshal.from_channel ic)
 
 let write ~kernel path (m : t) =
   let tmp = path ^ ".tmp" in
@@ -50,4 +78,6 @@ let write ~kernel path (m : t) =
 let read ~kernel path : t =
   In_channel.with_open_bin path (fun ic ->
       if input_line ic <> kernel then failwith "this model was written by another build of the kernel";
-      Marshal.from_channel ic)
+      let m : t = Marshal.from_channel ic in
+      ignore (above m.built);
+      m)

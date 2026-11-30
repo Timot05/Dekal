@@ -229,10 +229,10 @@ let field ?(u = E.x) ?(v = E.y) ?moving ?(lip = 1.) (sk : t) =
 (* What was drawn, kept for showing: each solid made from a sketch, with the feature it
    was made in and that feature's frame. Pulled, the outline lies in the frame's x and y;
    turned, in its (distance from the z axis, z), shown in the plane y = 0. *)
-type drawn = { feature : int; frame : Frame.t; turned : bool; loops : t list }
+type drawn = { feature : int; scope : int;  (** the copied shape it was drawn inside (Graph.scope) *) frame : Frame.t; turned : bool; loops : t list }
 
 let drawn : drawn list ref = ref []
-let keep ~turned loops = drawn := { feature = !G.current; frame = !G.ambient; turned; loops } :: !drawn
+let keep ~turned loops = drawn := { feature = !G.current; scope = !G.scope; frame = !G.ambient; turned; loops } :: !drawn
 
 (* A span as points to draw: its two ends, or an arc every 6 degrees. *)
 let points s =
@@ -378,7 +378,7 @@ let loft sections =
   if List.length sections < 2 then fail "a loft needs at least two sections";
   List.iteri (fun i s -> if i > 0 && s.height -. (List.nth sections (i - 1)).height <= 0. then fail "two sections of a loft are at one height, %g" s.height) sections;
   List.iter (fun s -> List.iter (Array.iter (fun sp -> if sp.name = "top" || sp.name = "bottom" then fail "a span named %s would be the same face as the loft's %s" sp.name sp.name)) (s.outline :: s.holes)) sections;
-  List.iter (fun s -> drawn := { feature = !G.current; frame = Frame.compose !G.ambient (Frame.translate (0., 0., s.height)); turned = false; loops = s.outline :: s.holes } :: !drawn) sections;
+  List.iter (fun s -> drawn := { feature = !G.current; scope = !G.scope; frame = Frame.compose !G.ambient (Frame.translate (0., 0., s.height)); turned = false; loops = s.outline :: s.holes } :: !drawn) sections;
   (* how far apart two profiles' fields get, anywhere: they differ most within the box
      of their outlines (beyond it both are distances to the two shapes, which differ by
      at most their Hausdorff distance, a value taken inside), and each field's slope is

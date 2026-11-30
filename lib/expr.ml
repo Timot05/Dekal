@@ -58,15 +58,22 @@ let rec pow e n =
 let sin = unary Sin and cos = unary Cos
 let add = binary Add and sub = binary Sub and mul = binary Mul and div = binary Div
 
+(* What is known of formulas while one is walked, each by itself and not by its number
+   alone. A number is given by the program that made the formula; a model is handed
+   from the program that built it to one that reads it (Emit), whose own formulas are
+   numbered from nothing again, so two formulas in one walk may have one number. *)
+let known memo e = match Hashtbl.find_opt memo e.id with Some those -> List.assq_opt e those | None -> None
+let know memo e r = Hashtbl.replace memo e.id ((e, r) :: Option.value ~default:[] (Hashtbl.find_opt memo e.id))
+
 (* The formula with each coordinate replaced by a formula: for placing shapes in frames. *)
 let subst coords e =
   let memo = Hashtbl.create 64 in
   let rec go e =
-    match Hashtbl.find_opt memo e.id with
+    match known memo e with
     | Some r -> r
     | None ->
         let r = match e.node with X i -> coords.(i) | K _ | Slot _ -> e | U (op, a) -> unary op (go a) | B (op, a, b) -> binary op (go a) (go b) in
-        Hashtbl.replace memo e.id r;
+        know memo e r;
         r
   in
   go e

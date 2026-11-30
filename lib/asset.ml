@@ -14,13 +14,13 @@
    A STEP file is read by Step and its faces cut into triangles by Mesh; where it is an
    assembly, each part is put where the file places it. *)
 
-type placed = { feature : int; frame : Frame.t;  (** in the world *) path : string; name : string; colour : Colour.t option }
+type placed = { feature : int; scope : int;  (** the copied shape it was shown inside (Graph.scope) *) frame : Frame.t;  (** in the world *) path : string; name : string; colour : Colour.t option }
 
 let shown : placed list ref = ref []
 
 let show ?(frame = Frame.identity) ?name ?colour path =
   let name = Option.value ~default:(Filename.remove_extension (Filename.basename path)) name in
-  shown := { feature = !Graph.current; frame = Frame.compose !Graph.ambient frame; path; name; colour = Option.map Colour.of_string colour } :: !shown
+  shown := { feature = !Graph.current; scope = !Graph.scope; frame = Frame.compose !Graph.ambient frame; path; name; colour = Option.map Colour.of_string colour } :: !shown
 
 (* ---- Triangles ---- *)
 

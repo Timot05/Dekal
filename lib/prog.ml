@@ -76,7 +76,7 @@ let compile (g : G.t) =
   let formula (e : E.t) ins =
     let memo = Hashtbl.create 16 in
     let rec go (e : E.t) =
-      match Hashtbl.find_opt memo e.id with
+      match E.known memo e with
       | Some r -> r
       | None ->
           let r =
@@ -87,7 +87,7 @@ let compile (g : G.t) =
             | U (op, x) -> let x = go x in emit (o_unary op) x 0 0.
             | B (op, x, y) -> let x = go x in let y = go y in emit (o_binary op) x y 0.
           in
-          Hashtbl.replace memo e.id r;
+          E.know memo e r;
           r
     in
     let start = !regs in

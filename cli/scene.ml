@@ -220,8 +220,9 @@ let viewing = 0.2
 
 (* A graph as a number: the same for the same solid, whatever numbers its nodes were
    given and whichever features made them. Asked of several graphs, what they share is
-   read once. *)
-let numbered () =
+   read once. Without [names] the faces' names are left out, and the number is of the
+   field alone: the same for a part wherever it was built, under whatever features. *)
+let numbered ?(names = true) () =
   let exprs = Hashtbl.create 1024 and nodes = Hashtbl.create 1024 in
   let kept memo id make = match Hashtbl.find_opt memo id with Some d -> d | None -> let d = Digest.string (make ()) in Hashtbl.replace memo id d; d in
   let rec expr (e : Expr.t) =
@@ -238,8 +239,8 @@ let numbered () =
         Printf.sprintf "%h %h " g.lip g.jump
         ^
         match g.node with
-        | Graph.Piece p -> "p" ^ expr p.field ^ p.name
-        | Apply a -> "a" ^ (match a.naming with Keep i -> Printf.sprintf "k%d" i | Made s -> "m" ^ s | Joined s -> "j" ^ s | Unnamed -> "u") ^ "\000" ^ expr a.formula ^ String.concat "" (Array.to_list (Array.map node a.inputs))
+        | Graph.Piece p -> "p" ^ expr p.field ^ if names then p.name else ""
+        | Apply a -> "a" ^ (if not names then "" else match a.naming with Keep i -> Printf.sprintf "k%d" i | Made s -> "m" ^ s | Joined s -> "j" ^ s | Unnamed -> "u") ^ "\000" ^ expr a.formula ^ String.concat "" (Array.to_list (Array.map node a.inputs))
         | Select s -> Printf.sprintf "s%b %h " s.smooth s.step ^ node s.guard ^ node s.le ^ node s.gt
         | Copy c -> "c" ^ String.concat " " (List.map (Printf.sprintf "%h") (Array.to_list c.frame.t @ List.concat_map Array.to_list (Array.to_list c.frame.r))) ^ node c.shape)
   in
@@ -297,14 +298,20 @@ let cutting =
    itself; [frame]: where a copy's is. *)
 type kept = { solid : Graph.t; frame : Frame.t option; mesh : string; regions : string }
 
-(* Each body of a view with the numbers its triangles and its regions are kept by. *)
+(* Each body of a view with the numbers its triangles and its regions are kept by. The
+   regions are of the field alone and say nothing of faces, so theirs is the number
+   without names: a part that is in two models, the assembly and the same taken apart,
+   under other features in each, is cut once for both, and its shaders are the same
+   text, which the page compiles once. *)
 let meshes graph p bodies =
-  let number = numbered () in
-  let by stamp g = Digest.to_hex (Digest.string (number g ^ Lazy.force stamp)) in
+  let number = numbered () and nameless = numbered ~names:false () in
+  let by number stamp g = Digest.to_hex (Digest.string (number g ^ Lazy.force stamp)) in
   Array.map
     (Option.map (fun (g : Graph.t) ->
-         let solid, frame = match g.node with Graph.Copy c -> (c.shape, Some c.frame) | _ -> (g, None) in
-         { solid; frame; mesh = by meshing solid; regions = by cutting solid }))
+         (* a copy of a copy is a copy: the shape of the innermost, in the frames together *)
+         let rec whole (g : Graph.t) frame = match g.node with Graph.Copy c -> whole c.shape (Some (match frame with Some outer -> Frame.compose outer c.frame | None -> c.frame)) | _ -> (g, frame) in
+         let solid, frame = whole g None in
+         { solid; frame; mesh = by number meshing solid; regions = by nameless cutting solid }))
     (graphs graph p bodies)
 
 (* The model's box as a frame's own coordinates have it: the box that holds its eight

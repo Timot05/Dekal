@@ -26,12 +26,13 @@ type t = {
   mutable added : piece list;  (** more of them, the last first: a board has thousands, each put before the rest *)
   mutable cut : S.t list;  (** openings cut through it, inside its outline *)
   mutable frame : Frame.t;  (** where its plane is in the model it goes with: its front is z = 0 there *)
+  mutable scope : int;  (** the copied shape it was kept inside (Graph.scope), which its frame is in *)
   mutable thickness : float;
   mutable drilled : ((float * float) * float) list;  (** vias' holes: where, and how wide *)
   mutable pours : (string * side * float) list;  (** a net poured over a side, and how far it keeps from the edge *)
 }
 
-let make ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) name outline = { name; outline; layers; clearance; edge = Option.value ~default:clearance edge; parts = []; nets = []; copper = []; added = []; cut = []; frame = Frame.identity; thickness = 1.6; drilled = []; pours = [] }
+let make ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) name outline = { name; outline; layers; clearance; edge = Option.value ~default:clearance edge; parts = []; nets = []; copper = []; added = []; cut = []; frame = Frame.identity; scope = 0; thickness = 1.6; drilled = []; pours = [] }
 
 (* The outline of a plain board, w by h, a corner at the origin. *)
 let rect w h = S.polygon ~name:(fun i -> List.nth [ "bottom edge"; "right edge"; "top edge"; "left edge" ] i) [ (0., 0.); (w, 0.); (w, h); (0., h) ]
@@ -159,6 +160,7 @@ let made : t list ref = ref []
    at that frame's z = 0, its copper drawn there in the model's picture. *)
 let keep ?(thickness = 1.6) b =
   b.frame <- !G.ambient;
+  b.scope <- !G.scope;
   b.thickness <- thickness;
   made := b :: List.filter (fun (o : t) -> o.name <> b.name) !made
 

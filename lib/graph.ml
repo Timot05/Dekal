@@ -61,9 +61,7 @@ type feature = {
   colour : Colour.t option;  (** its own: what is made inside it is that colour too, unless it has one of its own *)
   group : bool;
   mutable result : t option;  (** what it built; of a group, the features in it together *)
-  mutable sits : Frame.t list;
-      (** made inside a shape that is copied ([copies]): the frames the shape sits in, in
-          the world, where what was drawn or shown in it is drawn again. None: it is where it was built. *)
+  scope : int;  (** the copied shape it was made inside ([scope]): 0, none *)
   mutable each : t list;
       (** made inside a shape that is copied: what it built, copy by copy, which [result]
           is all of together. Each is a part of its own to what holds parts against each
@@ -74,6 +72,21 @@ let features : feature list ref = ref []
 let current = ref 0
 let counter = ref 0
 let ambient = ref Frame.identity
+
+(* The copied shape being built ([copies]), by a number: 0, none. What is drawn, shown or
+   kept while it is built, a sketch, an asset, a circuit board, was made once, in the
+   shape's own coordinates, and notes the number: it is there for each frame the shape
+   sits in ([sits], Emit.built). A scope is the one around it and the frames its shape
+   sits in, in that one's coordinates. *)
+let scope = ref 0
+let scopes : (int * (int * Frame.t list)) list ref = ref []
+
+(* Where what was made in a scope is, in the world: once for each frame of its shape, in
+   each place the shape around it is. Outside any, where it was made. *)
+let rec sits s =
+  match List.assoc_opt s !scopes with
+  | Some (around, frames) -> List.concat_map (fun outer -> List.map (Frame.compose outer) frames) (sits around)
+  | None -> [ Frame.identity ]
 
 (* The ambient frame's coordinates as formulas, when it is not the world's. *)
 let coords : E.t array option ref = ref None
@@ -98,7 +111,7 @@ let within frame build =
 let named ?frame ?colour ~group (file, line, _, _) fname build result =
   let run () =
     let colour = Option.map Colour.of_string colour in
-    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; group; result = None; sits = []; each = [] } in
+    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; group; result = None; scope = !scope; each = [] } in
     features := f :: !features;
     current := f.fid;
     Fun.protect ~finally:(fun () -> current := f.parent) (fun () ->
@@ -199,12 +212,16 @@ let copy frame shape = mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame =
    gives frame by frame, [build] run again for each, but one shape.
 
    A feature made inside is made once too, and is in every copy: what it built is that
-   in each of the frames ([each]), and all of those together ([result]); and it is told
-   the frames ([sits]), for what was drawn or shown in it (a sketch, an asset) to be
-   there for each (Emit.built). *)
+   in each of the frames ([each]), and all of those together ([result]). What is drawn,
+   shown or kept inside, a sketch, an asset, a circuit board, is there for each frame
+   too ([scope]). *)
 let copies frames build =
-  let before = List.length !features in
-  let shape = alone build in
+  let before = List.length !features and around = !scope in
+  let within = List.length !scopes + 1 in
+  scope := within;
+  (* its place is taken at once, for a shape copied inside it to be numbered after *)
+  scopes := (within, (around, [])) :: !scopes;
+  let shape = Fun.protect ~finally:(fun () -> scope := around) (fun () -> alone build) in
   let made = List.map (fun frame -> copy frame shape) frames in
   let world = List.map (Frame.compose !ambient) frames in
   let together = function [] -> None | first :: rest -> Some (List.fold_left union first rest) in
@@ -220,10 +237,10 @@ let copies frames build =
            | [], Some g -> if g == shape then made else List.map (fun frame -> at frame g) world
            | [], None -> []
            | inside, _ -> List.concat_map (fun frame -> List.map (at frame) inside) world);
-        f.result <- together f.each;
-        f.sits <- (if f.sits = [] then world else List.concat_map (fun outer -> List.map (Frame.compose outer) f.sits) world)
+        f.result <- together f.each
       end)
     !features;
+  scopes := (within, (around, world)) :: List.remove_assoc within !scopes;
   made
 
 (* The copy [g] as a copy of [shape] instead, in the same frame. *)

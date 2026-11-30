@@ -471,6 +471,14 @@ and gated name ~lo ~hi g least =
 
 (* ---- Copies ---- *)
 
+(* What [f] gives in a program that has made few formulas yet, as one that builds a model
+   has not, nor one that reads it from a file: the formulas' numbers start again, from
+   above the few every program makes as it starts (the coordinates, an input's slots). *)
+let held_fresh f =
+  let made = !Expr.counter in
+  Expr.counter := 1000;
+  Fun.protect ~finally:(fun () -> Expr.counter := max made !Expr.counter) f
+
 (* A shape built once and put in several frames (Graph.copies) is the solid that building
    it again in each frame gives (Graph.within), turned, moved or mirrored; written out
    (Graph.expand) it is the same program. The page's shader writes the shape once, as a
@@ -525,8 +533,26 @@ let copies () =
   let whole = feature "bolt" and head = feature "head" in
   same "a feature that is the shape is the copies together" (Option.get whole.result) (join parts);
   same "a feature inside the shape is that part in every copy" (Option.get head.result) (join (List.map (fun frame -> Graph.within frame (fun () -> Sketch.extrude ~lo:0. ~hi:3. (square 3.))) frames));
-  check "copies: a feature made in the shape knows the frames it sits in" (List.length whole.sits = 6 && List.length head.sits = 6) (Printf.sprintf "%d and %d" (List.length whole.sits) (List.length head.sits));
+  check "copies: what is made in the shape is there for each frame it sits in" (List.length (Graph.sits whole.scope) = 6 && List.length (Graph.sits head.scope) = 6 && Graph.sits 0 = [ Frame.identity ]) (Printf.sprintf "%d and %d" (List.length (Graph.sits whole.scope)) (List.length (Graph.sits head.scope)));
   check "copies: and is a part of its own in each" (List.length whole.each = 6 && List.for_all2 ( == ) whole.each parts && List.length head.each = 6) (Printf.sprintf "%d and %d" (List.length whole.each) (List.length head.each));
+  (* A model is handed from the program that built it to the one that reads it, as a file
+     (Emit), and the reader's own formulas are numbered from nothing again: those it makes
+     to put a copy in its frame must not be taken for the file's that have the same numbers. *)
+  let written = held_fresh (fun () -> Marshal.to_string (join (plate () :: Graph.copies frames bolt), join (plate () :: Graph.copies rows row)) []) in
+  let fresh = held_fresh (fun () -> let once', nested' = (Marshal.from_string written 0 : Graph.t * Graph.t) in (hold ~lo ~hi once', hold ~lo ~hi nested')) in
+  let same_held what (a : held) (b : held) =
+    Random.init 5;
+    let wrong = ref 0 and worst = ref 0. in
+    for _ = 1 to 20_000 do
+      let x = Array.init 3 (fun i -> lo.(i) +. Random.float (hi.(i) -. lo.(i))) in
+      let d = Float.abs ((probe a x).d.v -. (probe b x).d.v) in
+      worst := Float.max !worst d;
+      if d > 1e-9 then incr wrong
+    done;
+    check ("copies: " ^ what) (!wrong = 0) (Printf.sprintf "the field differs at %d of 20000 points, by up to %g" !wrong !worst)
+  in
+  same_held "read back by another program, the same" (hold ~lo ~hi once) (fst fresh);
+  same_held "a copy inside a copy read back, the same" (hold ~lo ~hi nested) (snd fresh);
   gated "copies" ~lo ~hi once 20;
   gated "copies inside copies" ~lo ~hi nested 20
 
