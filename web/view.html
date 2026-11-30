@@ -228,18 +228,41 @@ const fitted = new Set()
 
 // ---- The camera ----
 // It turns about a point (the middle of the model's box unless it has been slid
-// somewhere), from `distance` box diagonals away, z up. The kernel's own pictures use
-// the same one (lib/render.ml).
+// somewhere), from `distance` box diagonals away. It starts as the kernel's own pictures
+// look (lib/render.ml: a yaw and a pitch, z up), and from there it turns freely, as a CAD
+// program's does: a drag across turns it about the picture's up, a drag up or down about
+// its right, so it goes over the top and under the bottom as far as the hand takes it.
+// It is held as the way it looks and its up, kept square to each other.
 
 const tanHalf = Math.tan(0.35)
-const camera = { yaw: 0.7, pitch: 0.45, distance: 2.6, target: null }
+const looking = (yaw, pitch) => {
+  const cp = Math.cos(pitch), sp = Math.sin(pitch), cy = Math.cos(yaw), sy = Math.sin(yaw)
+  return { forward: [-cp * cy, -cp * sy, -sp], up: [-sp * cy, -sp * sy, cp] }
+}
+const camera = { ...looking(0.7, 0.45), distance: 2.6, target: null }
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+// v turned by an angle about the unit axis k (Rodrigues)
+const turned = (v, k, a) => {
+  const c = Math.cos(a), s = Math.sin(a)
+  return add(add(times(v, c), times(cross(k, v), s)), times(k, dot(k, v) * (1 - c)))
+}
+// The camera turned by a drag: across about its up, up or down about its right.
+function orbit(across, down) {
+  const right = cross(camera.forward, camera.up)
+  let { forward, up } = camera
+  forward = turned(forward, up, across)
+  forward = turned(forward, right, down); up = turned(up, right, down)
+  camera.forward = unit(forward)
+  camera.up = unit(sub(up, times(camera.forward, dot(up, camera.forward))))
+}
+// The yaw and pitch it looks at, as the kernel's pictures take them (for what is told of the view)
+const angles = () => ({ yaw: Math.atan2(-camera.forward[1], -camera.forward[0]), pitch: Math.asin(Math.max(-1, Math.min(1, -camera.forward[2]))) })
 
 function placed() {
   const { lo, hi } = scene, centre = camera.target ?? times(add(lo, hi), 0.5), diagonal = length(sub(hi, lo))
-  const cp = Math.cos(camera.pitch), sp = Math.sin(camera.pitch), cy = Math.cos(camera.yaw), sy = Math.sin(camera.yaw)
-  const forward = [-cp * cy, -cp * sy, -sp]
+  const { forward, up } = camera
   // the near plane comes in with the eye, so that a surface looked at closely is not cut
-  return { centre, diagonal, forward, right: [-sy, cy, 0], up: [-sp * cy, -sp * sy, cp], eye: sub(centre, times(forward, camera.distance * diagonal)),
+  return { centre, diagonal, forward, right: cross(forward, up), up, eye: sub(centre, times(forward, camera.distance * diagonal)),
            near: diagonal * Math.min(0.02, camera.distance * 0.05), far: diagonal * 40 }
 }
 
@@ -1594,7 +1617,7 @@ function changed() {
     const chosen = scene.features.find(f => f.id == feature)
     const state = {
       model: current,
-      camera: { yaw_degrees: camera.yaw * 180 / Math.PI, pitch_degrees: camera.pitch * 180 / Math.PI, distance: camera.distance, target: camera.target },
+      camera: { yaw_degrees: angles().yaw * 180 / Math.PI, pitch_degrees: angles().pitch * 180 / Math.PI, up: camera.up, distance: camera.distance, target: camera.target },
       feature: chosen ? { name: chosen.path, file: chosen.file, line: chosen.line } : null,
       alone: scene.features.find(f => f.id == solo)?.path ?? null,
       hidden: scene.features.filter(f => hidden.has(f.id)).map(f => f.path),
@@ -1768,8 +1791,7 @@ canvas.onpointermove = e => {
     const p = placed(), k = 2 * tanHalf * camera.distance * p.diagonal / canvas.clientHeight
     camera.target = sub(p.centre, times(sub(times(p.right, e.movementX), times(p.up, e.movementY)), k))
   } else {
-    camera.yaw -= e.movementX * 0.008
-    camera.pitch = Math.max(-1.55, Math.min(1.55, camera.pitch + e.movementY * 0.008))
+    orbit(-e.movementX * 0.008, -e.movementY * 0.008)
   }
   moving(); changed()
 }
