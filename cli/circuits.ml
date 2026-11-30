@@ -1,7 +1,7 @@
 (* mk52 board <model> ...: the circuit board a model builds (lib/circuit.ml), checked,
    drawn, or written as a page that draws it with the graphics card.
 
-   A board goes with the model whose code made it solid (Circuit.Board.solid): a model
+   A board goes with the model whose code built it (Circuit.Board.make): a model
    of a board alone, or an assembly with its boards in it. Where a model has several,
    the board is named after the model. *)
 open Mk52
@@ -18,7 +18,7 @@ let rec run name words =
 and one name words =
   let m = Project.model name in
   let boards = m.built.boards in
-  if boards = [] then failwith (Printf.sprintf "%s builds no circuit board: one goes with a model whose code makes it solid (Circuit.Board.solid)" m.name);
+  if boards = [] then failwith (Printf.sprintf "%s builds no circuit board: one goes with a model whose code builds it (Circuit.Board.make)" m.name);
   let b, words =
     match words with
     | w :: rest when List.exists (fun (b : C.Board.t) -> b.name = w) boards -> (List.find (fun (b : C.Board.t) -> b.name = w) boards, rest)

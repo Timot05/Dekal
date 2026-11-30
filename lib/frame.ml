@@ -36,6 +36,11 @@ let compose parent child =
   { r = Array.init 3 (fun i -> Array.init 3 (fun j -> (parent.r.(i).(0) *. child.r.(0).(j)) +. (parent.r.(i).(1) *. child.r.(1).(j)) +. (parent.r.(i).(2) *. child.r.(2).(j))));
     t = apply parent child.t }
 
+(* The way back: what takes the world's coordinates to the frame's own, as a frame. *)
+let inverse f =
+  let r = Array.init 3 (fun i -> Array.init 3 (fun j -> f.r.(j).(i))) in
+  { r; t = Array.init 3 (fun i -> -.((r.(i).(0) *. f.t.(0)) +. (r.(i).(1) *. f.t.(1)) +. (r.(i).(2) *. f.t.(2)))) }
+
 (* A forward chain: each frame given in the one before it. *)
 let chain = List.fold_left compose identity
 

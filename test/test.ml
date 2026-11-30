@@ -283,11 +283,13 @@ let boards () =
   near "two squares turned corner to corner" (apart (C.Copper.rounded (0., 0.) 1. 1. 0. 45.) (C.Copper.rounded (2., 0.) 1. 1. 0. 45.)) (2. -. sqrt 2.);
   near "two squares side by side on one line" (apart (C.Copper.rounded (0., 0.) 1. 1. 0. 0.) (C.Copper.rounded (1.5, 0.) 1. 1. 0. 0.)) 0.5;
   (* an opening is an edge of the board: a place is as far inside as from the nearest of them *)
-  let holed = C.Board.make "holed" (C.Board.rect 20. 10.) in
-  C.Board.opening holed (Sketch.polygon [ (8., 4.); (12., 4.); (12., 6.); (8., 6.) ]);
+  let holed =
+    C.Board.built "holed" (C.Board.rect 20. 10.) (fun () ->
+        C.Board.opening (Sketch.polygon [ (8., 4.); (12., 4.); (12., 6.); (8., 6.) ]);
+        C.Board.arc ~net:"A" ~centre:(4., 5.) ~radius:2. 0. 360.)
+  in
   near "a place 1 from an opening and 3 from the edge" (C.Board.inside holed (7., 5.)) 1.;
   check "a board: inside an opening is outside the board" (C.Board.inside holed (10., 5.) < 0.) "it is not";
-  C.Board.arc holed ~net:"A" ~centre:(4., 5.) ~radius:2. 0. 360.;
   check "a board: a whole circle of trace is three arcs, joined" (match C.Check.check holed with 3, [ "A" ], _, [] -> true | _ -> false) "it is not one net in one piece";
   (* The same from the two fields, searched for in the plane: for shapes thrown at
      random, as far apart as their numbers say, and none that is near missed. *)
@@ -324,9 +326,11 @@ let boards () =
   (* copper of an outline of its own, an L: 0.15 from a trace of another net; and with
      a trace of its own net over it, one piece with it *)
   let own net y =
-    let b = C.Board.make "own" (C.Board.rect 20. 10.) in
-    C.Board.copper b ~net "the L" (Sketch.polygon [ (2., 2.); (6., 2.); (6., 3.); (3., 3.); (3., 6.); (2., 6.) ]);
-    C.Board.trace b ~net:"A" ~width:0.2 [ (3.5, y); (8., y) ];
+    let b =
+      C.Board.built "own" (C.Board.rect 20. 10.) (fun () ->
+          C.Board.copper ~net "the L" (Sketch.polygon [ (2., 2.); (6., 2.); (6., 3.); (3., 3.); (3., 6.); (2., 6.) ]);
+          C.Board.trace ~net:"A" ~width:0.2 [ (3.5, y); (8., y) ])
+    in
     let _, _, _, found = C.Check.check b in
     found
   in
@@ -336,8 +340,7 @@ let boards () =
   check "a board: and a trace of its net over it is one piece with it" (own "A" 2.9 = []) "it is not";
   (* the board's edge: a trace along it, 0.15 in, where 0.2 is asked; and one that runs out over it *)
   let edged points =
-    let b = C.Board.make "edged" (C.Board.rect 20. 10.) in
-    C.Board.trace b ~net:"A" ~width:0.2 points;
+    let b = C.Board.built "edged" (C.Board.rect 20. 10.) (fun () -> C.Board.trace ~net:"A" ~width:0.2 points) in
     let _, _, _, found = C.Check.check b in
     found
   in
@@ -351,23 +354,72 @@ let boards () =
   Circuit_board.made := [];
   let built = Emit.built ((List.assoc "blink" Models.Boards.all) ()) in
   check "a board: it goes with its model" (List.map (fun (b : C.Board.t) -> b.name) built.boards = [ "blink" ]) (string_of_int (List.length built.boards));
-  (* and where it is kept in the model is where its copper is drawn: the frame it was kept in *)
-  let kept = C.Board.make "kept" (C.Board.rect 10. 10.) in
-  Graph.within (Frame.translate (1., 2., 3.)) (fun () -> C.Board.keep ~thickness:0.8 kept);
+  (* and where it is built in the model is where its copper is drawn: the frame it was built in *)
+  let kept = Graph.within (Frame.translate (1., 2., 3.)) (fun () -> C.Board.built ~thickness:0.8 "kept" (C.Board.rect 10. 10.) (fun () -> ())) in
   let said = Json.to_string (C.Page.data kept) in
   let has part = let n = String.length part in let rec at i = i + n <= String.length said && (String.sub said i n = part || at (i + 1)) in at 0 in
-  check "a board: its plane in the model is the frame it was kept in" (kept.frame.t = [| 1.; 2.; 3. |] && kept.thickness = 0.8 && has "\"o\":[1,2,3]") said;
+  check "a board: its plane in the model is the frame it was built in" (kept.frame.t = [| 1.; 2.; 3. |] && kept.thickness = 0.8 && has "\"o\":[1,2,3]") said;
   (* a part's body is a box on the board: on the front it stands on the face, on the back
      it hangs under it, and one of no known size has none *)
   let boxed = C.Footprint.make ~body:((-1., -0.5, 0.), (1., 0.5, 0.8)) "boxed" [ C.Footprint.pad "1" Rect (0., 0.) (0.5, 0.5) ] in
-  let bodied = C.Board.make "bodied" (C.Board.rect 20. 10.) in
-  C.Board.part bodied "A" ~footprint:boxed (5., 5.);
-  C.Board.part bodied "B" ~footprint:boxed ~back:true ~turn:90. (10., 5.);
-  C.Board.part bodied "C" ~footprint:C.Footprint.r0603 (15., 5.);
+  let bodied =
+    C.Board.built "bodied" (C.Board.rect 20. 10.) (fun () ->
+        C.Board.part "A" ~at:(5., 5.) boxed;
+        C.Board.part "B" ~at:(10., 5.) ~back:true ~turn:90. boxed;
+        C.Board.part "C" ~at:(15., 5.) C.Footprint.r0603)
+  in
   let numbers = C.Page.bodies bodied in
   let at i = List.nth numbers i in
   check "a board: a part's body is a box on its side of the board" (List.length numbers = 30 && (at 8, at 11) = (0.8, 0.) && Float.abs (at 23 +. 0.8) < 1e-6 && Float.abs (at 26 +. 1.6) < 1e-6) (String.concat " " (List.map (Printf.sprintf "%g") numbers));
   check "a board: a footprint is written out as code with its body" (let code = C.Footprint.code boxed in let has part = let n = String.length part in let rec go i = i + n <= String.length code && (String.sub code i n = part || go (i + 1)) in go 0 in has "~body:(((-1.), (-0.5), 0.), (1., 0.5, 0.8))" && has "let boxed =") (C.Footprint.code boxed);
+  (* A board is built in the kernel's own frames and features. A part put inside a frame
+     is where that frame is, turned as it turns; a frame turned over is the back; copper
+     made once in several frames (Board.each) is there in each, of the net of the pad it
+     ends on there; and what is made in a feature is that feature's. *)
+  let two = C.Footprint.chip ~apart:2. (0.8, 0.8) in
+  let where (b : C.Board.t) pin = C.Board.pin_of b pin in
+  let nearly (ax, ay) (bx, by) = Float.abs (ax -. bx) < 1e-9 && Float.abs (ay -. by) < 1e-9 in
+  let framed =
+    C.Board.built "framed" (C.Board.rect 40. 20.) (fun () ->
+        C.Board.part "A" ~at:(5., 5.) ~turn:90. two;
+        Graph.within (Frame.chain [ Frame.translate (15., 5., 0.); Frame.rotate (0., 0., 1.) 90. ]) (fun () -> C.Board.part "B" two);
+        (* turned over, about the line x = 25: the back, where what is to the right on the front is to the left *)
+        Graph.within (Frame.chain [ Frame.translate (25., 5., 0.); C.Board.over ]) (fun () ->
+            C.Board.part "C" two;
+            C.Board.trace ~net:"N" ~width:0.2 [ (1., 3.); (3., 3.) ]);
+        C.Board.part "D" ~at:(35., 5.) ~back:true two)
+  in
+  let part name = List.find (fun (p : C.Board.part) -> p.name = name) framed.parts in
+  check "a board: a part put in a frame is where the frame is, turned as it turns" (nearly (where framed "B.1") (15., 4.) && nearly (where framed "B.2") (15., 6.) && nearly (where framed "A.1") (5., 4.)) (let x, y = where framed "B.1" in Printf.sprintf "B.1 at (%g, %g)" x y);
+  check "a board: a frame turned over is the back" ((part "C").back && nearly (where framed "C.1") (26., 5.) && (part "D").back && nearly (where framed "D.1") (36., 5.) && not (part "B").back) (let x, y = where framed "C.1" in Printf.sprintf "C.1 at (%g, %g), on the %s" x y (if (part "C").back then "back" else "front"));
+  check "a board: and copper written there for the front is on the back, as in a mirror"
+    (List.exists (fun (p : C.Copper.piece) -> p.net = "N" && p.on = [ C.Copper.Back ] && (match p.shape with C.Copper.Line (a, b, _) -> nearly a (24., 8.) && nearly b (22., 8.) | _ -> false)) (C.Board.pieces framed))
+    "it is not";
+  check "a board: a frame out of the board's plane is refused"
+    (match C.Board.built "tilted" (C.Board.rect 10. 10.) (fun () -> Graph.within (Frame.rotate (1., 0., 0.) 30.) (fun () -> C.Board.trace ~net:"N" [ (1., 1.); (2., 2.) ])) with _ -> false | exception Failure _ -> true)
+    "it was built";
+  Graph.features := [];
+  let repeated =
+    C.Board.built "repeated" (C.Board.rect 40. 10.) (fun () ->
+        let places = List.init 3 (fun k -> Frame.translate (5. +. (10. *. float_of_int k), 5., 0.)) in
+        List.iteri (fun k frame -> Graph.within frame (fun () -> C.Board.part (Printf.sprintf "L%d" k) two)) places;
+        List.iteri (fun k _ -> C.Board.net (Printf.sprintf "ROW%d" k) [ Printf.sprintf "L%d.1" k ]) places;
+        (* a stub out of each one's first pad and a via at its end: written once *)
+        ignore (Graph.group __POS__ "stubs" (fun () -> C.Board.each places (fun () -> C.Board.trace ~width:0.2 [ (-1., 0.); (-1., 2.); (0., 3.) ]))))
+  in
+  let stubs = List.filter (fun (p : C.Copper.piece) -> match p.shape with C.Copper.Line (a, b, _) -> not (nearly a b) | _ -> false) (C.Board.pieces repeated) in
+  let stubs_feature = match List.find_opt (fun (f : Graph.feature) -> f.fname = "stubs") !Graph.features with Some f -> f.fid | None -> -1 in
+  check "a board: copper made once in several frames is there in each, of the net of the pad it ends on there"
+    (List.length stubs = 6 && List.sort compare (List.map (fun (p : C.Copper.piece) -> p.net) stubs) = [ "ROW0"; "ROW0"; "ROW1"; "ROW1"; "ROW2"; "ROW2" ] && (match C.Check.check repeated with _, _, _, [] -> true | _ -> false))
+    (String.concat ", " (List.map (fun (p : C.Copper.piece) -> p.what) stubs));
+  check "a board: and what is made in a feature is that feature's" (stubs_feature > 0 && List.for_all (fun (p : C.Copper.piece) -> p.feature = stubs_feature) stubs) (Printf.sprintf "the feature is %d" stubs_feature);
+  check "a board: a part cannot be put inside what is made once for several frames"
+    (match C.Board.built "wrong" (C.Board.rect 10. 10.) (fun () -> C.Board.each [ Frame.identity; Frame.translate (3., 0., 0.) ] (fun () -> C.Board.part "X" two)) with _ -> false | exception Failure _ -> true)
+    "it was built";
+  check "a board: copper is of the net and on the layer it is made in"
+    (let b = C.Board.built ~layers:[ C.Copper.Front; C.Copper.Inner 1; C.Copper.Inner 2; C.Copper.Back ] "ambient" (C.Board.rect 10. 10.) (fun () -> C.Board.on "G" (fun () -> C.Board.layer (C.Copper.Inner 1) (fun () -> C.Board.trace [ (1., 1.); (5., 1.) ]; Graph.within C.Board.over (fun () -> C.Board.trace [ (-1., 3.); (-5., 3.) ])))) in
+     List.map (fun (p : C.Copper.piece) -> (p.net, p.on)) (C.Board.pieces b) = [ ("G", [ C.Copper.Inner 1 ]); ("G", [ C.Copper.Inner 2 ]) ])
+    "it is not";
   (* A layer's edge as loops of lines and arcs, found in the plane from its field
      (Circuit.Loops): two round pads into each other are one loop round what the two
      cover; a trace that ends on the middle of one as wide as itself, where its round
@@ -375,8 +427,7 @@ let boards () =
      round copper and a loop round the hole in it. Each as much copper as is worked out
      by hand. *)
   let edge build =
-    let b = C.Board.make "edge" (C.Board.rect 20. 10.) in
-    build b;
+    let b = C.Board.built "edge" (C.Board.rect 20. 10.) build in
     let _, _, _, (found : C.Loops.found), _ = C.Loops.copper b C.Copper.Front in
     (List.length found.loops, List.length (List.filter (fun l -> C.Loops.area l < 0.) found.loops), found.loose, List.fold_left (fun sum l -> sum +. C.Loops.area l) 0. found.loops)
   in
@@ -384,11 +435,11 @@ let boards () =
     let got_loops, got_holes, loose, got = edge build in
     check ("a board: " ^ what) (got_loops = loops && got_holes = holes && loose = 0 && Float.abs (got -. covers) < 1e-9) (Printf.sprintf "%d loops, %d of them holes, %d runs left open, %.9f of copper for %.9f" got_loops got_holes loose got covers)
   in
-  looped "two round pads into each other are one loop" (fun b -> C.Board.via b ~net:"A" ~diameter:2. (5., 5.); C.Board.via b ~net:"A" ~diameter:2. (6., 5.)) (1, 0, (2. *. Float.pi) -. ((2. *. Float.acos 0.5) -. (0.5 *. sqrt 3.)));
+  looped "two round pads into each other are one loop" (fun () -> C.Board.via ~net:"A" ~diameter:2. (5., 5.); C.Board.via ~net:"A" ~diameter:2. (6., 5.)) (1, 0, (2. *. Float.pi) -. ((2. *. Float.acos 0.5) -. (0.5 *. sqrt 3.)));
   looped "a trace that ends on the middle of one as wide is one loop with it"
-    (fun b -> C.Board.trace b ~net:"A" ~width:0.2 [ (3., 5.); (7., 5.) ]; C.Board.trace b ~net:"A" ~width:0.2 [ (5., 5.); (5., 7.) ])
+    (fun () -> C.Board.trace ~net:"A" ~width:0.2 [ (3., 5.); (7., 5.) ]; C.Board.trace ~net:"A" ~width:0.2 [ (5., 5.); (5., 7.) ])
     (1, 0, 1.18 +. (0.015 *. Float.pi));
-  looped "a ring of trace is a loop round copper and one round its hole" (fun b -> C.Board.arc b ~net:"A" ~width:0.2 ~centre:(10., 5.) ~radius:2. 0. 360.) (2, 1, 0.8 *. Float.pi);
+  looped "a ring of trace is a loop round copper and one round its hole" (fun () -> C.Board.arc ~net:"A" ~width:0.2 ~centre:(10., 5.) ~radius:2. 0. 360.) (2, 1, 0.8 *. Float.pi);
   (* a whole board's sides, pours and all: every run closed, and at places thrown at
      random the loops say what the field says; a pour's islands as many as the pour
      read on its grid has, and its copper as much, to what a grid can tell *)

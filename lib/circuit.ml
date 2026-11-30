@@ -7,15 +7,19 @@
    two solids, and a pour is one formula, the board less every other net's copper
    grown by the clearance.
 
-     let b = Circuit.Board.make "lights" (Circuit.Board.rect 30. 20.) in
-     Circuit.Board.part b "R1" ~footprint:Circuit.Footprint.r0603 (14., 12.);
-     Circuit.Board.net b "VCC" [ "J1.1"; "R1.1" ];
-     Circuit.Board.trace b ~net:"VCC" [ Circuit.Board.pin b "J1.1"; Circuit.Board.pin b "R1.1" ];
-     Circuit.Board.solid b
+     let lights () =
+       Circuit.Board.make "lights" (Circuit.Board.rect 30. 20.) (fun () ->
+           Circuit.Board.part "J1" ~at:(5., 12.) (Circuit.Footprint.header 2);
+           Circuit.Board.part "R1" ~at:(14., 12.) Circuit.Footprint.r0603;
+           Circuit.Board.net "VCC" [ "J1.1"; "R1.1" ];
+           Circuit.Board.trace [ Circuit.Board.pin "J1.1"; Circuit.Board.pin "R1.1" ])
 
-   The last line is the board as a solid, a plate with its holes, to be a part of an
-   assembly; the board itself goes with whatever model it is built in, and mk52 board
-   <model> checks it, draws it and opens it in a page.
+   A board is built by a function, as a part is, in the frame and the feature it is
+   called in; what comes back is the board as a solid, a plate with its holes, to be a
+   part of an assembly. Inside the function a part, a trace and a via are made where
+   the kernel's frames put them (Graph.within, a feature's frame), a frame turned over
+   being the board's back; and the board itself goes with whatever model it is built
+   in, and mk52 board <model> checks it, draws it and opens it in a page.
 
    Each of these is a file of its own, circuit_<name>.ml: under one name here so that
    none of them is taken for a file of a project that has opened Mk52. *)

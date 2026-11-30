@@ -39,6 +39,7 @@ type piece = {
   net : string;  (** "" for copper that is on no net *)
   on : side list;  (** the layers it is on: one, or for a hole's pad or a via every one it goes through *)
   bare : bool;  (** no copper: a hole, which copper keeps clear of as of another net *)
+  feature : int;  (** the feature it was made in, as a solid's face has one: 0 for none *)
   outline : S.t option;  (** as it is drawn; none for a circle *)
   lo : float * float;
   hi : float * float;  (** its box in the plane *)
@@ -140,7 +141,7 @@ let drawn (outline : S.t) =
 
 (* ---- Pieces ---- *)
 
-let piece ?(bare = false) what ~net on (f : form) = { what; net; on; bare; outline = f.outline; lo = f.lo; hi = f.hi; shape = f.shape }
+let piece ?(bare = false) what ~net on (f : form) = { what; net; on; bare; feature = !G.current; outline = f.outline; lo = f.lo; hi = f.hi; shape = f.shape }
 
 (* A shape's field, in the board's plane: of its outline, or of the circle it is. *)
 let field_of outline shape =

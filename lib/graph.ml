@@ -208,6 +208,31 @@ let alone build =
    itself given in the frame around it. *)
 let copy frame shape = mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame = Frame.compose !ambient frame })
 
+(* Whatever [build] makes, made once, in coordinates of its own, and there in each of
+   [frames], each given in the frame around: [build]'s own value comes back, with the
+   frames as they are in the scope around. What is drawn, shown or kept inside, a
+   sketch, an asset, copper on a circuit board, notes the scope it was made in and is
+   there for each frame ([scope], [sits]). *)
+let repeated frames build =
+  let around = !scope in
+  let within = List.length !scopes + 1 in
+  scope := within;
+  (* its place is taken at once, for one made inside it to be numbered after *)
+  scopes := (within, (around, [])) :: !scopes;
+  let made = Fun.protect ~finally:(fun () -> scope := around) (fun () -> alone build) in
+  let world = List.map (Frame.compose !ambient) frames in
+  scopes := (within, (around, world)) :: List.remove_assoc within !scopes;
+  (made, world)
+
+(* Where what was made in the scope [s] is, in the coordinates of the scope [outer]
+   around it: once for each frame of its shape, in each place the shapes between are. *)
+let rec sits_in ~outer s =
+  if s = outer then [ Frame.identity ]
+  else
+    match List.assoc_opt s !scopes with
+    | Some (around, frames) -> List.concat_map (fun before -> List.map (Frame.compose before) frames) (sits_in ~outer around)
+    | None -> [ Frame.identity ]
+
 (* What [build] makes, made once, as it sits in each of [frames]. What Graph.within
    gives frame by frame, [build] run again for each, but one shape.
 
@@ -216,14 +241,9 @@ let copy frame shape = mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame =
    shown or kept inside, a sketch, an asset, a circuit board, is there for each frame
    too ([scope]). *)
 let copies frames build =
-  let before = List.length !features and around = !scope in
-  let within = List.length !scopes + 1 in
-  scope := within;
-  (* its place is taken at once, for a shape copied inside it to be numbered after *)
-  scopes := (within, (around, [])) :: !scopes;
-  let shape = Fun.protect ~finally:(fun () -> scope := around) (fun () -> alone build) in
-  let made = List.map (fun frame -> copy frame shape) frames in
-  let world = List.map (Frame.compose !ambient) frames in
+  let before = List.length !features in
+  let shape, world = repeated frames build in
+  let made = List.map (fun frame -> mk ~lip:shape.lip ~jump:shape.jump (Copy { shape; frame })) world in
   let together = function [] -> None | first :: rest -> Some (List.fold_left union first rest) in
   List.iter
     (fun f ->
@@ -240,7 +260,6 @@ let copies frames build =
         f.result <- together f.each
       end)
     !features;
-  scopes := (within, (around, world)) :: List.remove_assoc within !scopes;
   made
 
 (* The copy [g] as a copy of [shape] instead, in the same frame. *)
