@@ -16,8 +16,8 @@
      frame turned over (half a turn about x or y) is the board's back, so a part is put
      on the back by its frame, and what was written for the front is on the back there.
    - Copper is of the net it is made in ([on]) and on the layer it is made in
-     ([layer]), unless it says otherwise. A trace of no net is of the net of the pad it
-     starts or ends on.
+     ([layer]), unless it says otherwise. Copper of no net is of the net of what it is
+     joined to end to end: the pad a trace starts on, the trace a via is at the end of.
    - What is made in a feature is that feature's, as a solid's faces are.
    - Copper made once and wanted in several places is made in [each]: once, in
      coordinates of its own, and there in each frame, as a part's copies are
@@ -278,35 +278,57 @@ let inside b =
   let outline = read b.outline and cuts = List.map read b.cut in
   fun at -> List.fold_left (fun least cut -> Float.min least (cut at)) (-.outline at) cuts
 
-(* A board done: what was made inside [each] is made in each of its frames, and a trace
-   of no net is given the net of the pad it starts or ends on. *)
+(* A board done: what was made inside [each] is made in each of its frames, and copper
+   of no net is given the net of what it is joined to end to end. *)
 let settled b =
   List.iter (fun (scope, local, make) -> List.iter (fun frame -> make (Frame.chain [ Frame.inverse b.frame; frame; local ])) (G.sits_in ~outer:b.scope scope)) (List.rev b.waiting);
   b.waiting <- [];
   if List.exists (fun (p : piece) -> p.net = "" && not p.bare) b.added then begin
-    let net_of = nets_of b and at_pad = Hashtbl.create 1024 in
-    let key (x, y) = (Float.round (x *. 1e4), Float.round (y *. 1e4)) in
-    List.iter (fun (p : part) -> List.iter (fun (d : Circuit_footprint.pad) -> let net = net_of (p.name ^ "." ^ d.number) in if net <> "" then Hashtbl.replace at_pad (key (fst (placed p d))) net) p.footprint.pads) b.parts;
-    (* a trace is a run of pieces, one a stretch, each ending where the next starts: the whole run is of one net *)
-    let ends (p : piece) = match p.shape with Line (a, c, _) -> [ a; c ] | _ -> [] in
-    let named = List.filter_map (fun (p : piece) -> if p.net = "" && not p.bare then List.find_map (fun e -> Option.map (fun net -> (List.map key (ends p), net)) (Hashtbl.find_opt at_pad (key e))) (ends p) else None) b.added in
-    let known = Hashtbl.create 64 in
-    List.iter (fun (keys, net) -> List.iter (fun k -> Hashtbl.replace known k net) keys) named;
-    (* along the run, a stretch at a time, until nothing more is named *)
+    (* A net goes along copper that is joined end to end on a layer: from a pad to the
+       trace that starts on it, along the trace's stretches, through a via to the other
+       layers. A place is a net's where copper of that net ends there, on that layer. *)
+    let net_of = nets_of b and known = Hashtbl.create 1024 in
+    let key (x, y) side = (Float.round (x *. 1e4), Float.round (y *. 1e4), side) in
+    let ends (p : piece) =
+      match p.shape with
+      | Line (a, c, _) -> [ a; c ]
+      | Arc ((cx, cy), big, _, from, sweep) -> [ (cx +. (big *. cos from), cy +. (big *. sin from)); (cx +. (big *. cos (from +. sweep)), cy +. (big *. sin (from +. sweep))) ]
+      | _ -> []
+    in
+    let places (p : piece) = List.concat_map (fun e -> List.map (key e) p.on) (ends p) in
+    List.iter
+      (fun (p : part) ->
+        List.iter
+          (fun (d : Circuit_footprint.pad) ->
+            let net = net_of (p.name ^ "." ^ d.number) in
+            if net <> "" then List.iter (fun side -> Hashtbl.replace known (key (fst (placed p d)) side) net) (if d.through then b.layers else [ (if p.back then Back else Front) ]))
+          p.footprint.pads)
+      b.parts;
+    List.iter (fun (p : piece) -> if p.net <> "" && not p.bare then List.iter (fun k -> if not (Hashtbl.mem known k) then Hashtbl.replace known k p.net) (places p)) b.added;
+    let all = Array.of_list b.added in
+    let given = Array.make (Array.length all) "" in
+    let unnamed = ref (List.filter (fun i -> all.(i).net = "" && not all.(i).bare) (List.init (Array.length all) Fun.id)) in
+    (* along the copper, a stretch at a time, until nothing more is named *)
     let rec spread () =
-      let more = ref false in
-      List.iter
-        (fun (p : piece) ->
-          if p.net = "" && not p.bare then
-            let keys = List.map key (ends p) in
-            match List.find_map (Hashtbl.find_opt known) keys with
-            | Some net -> List.iter (fun k -> if not (Hashtbl.mem known k) then (Hashtbl.replace known k net; more := true)) keys
-            | None -> ())
-        b.added;
-      if !more then spread ()
+      let still =
+        List.filter
+          (fun i ->
+            let at = places all.(i) in
+            match List.find_map (Hashtbl.find_opt known) at with
+            | Some net -> given.(i) <- net; List.iter (fun k -> if not (Hashtbl.mem known k) then Hashtbl.replace known k net) at; false
+            | None -> true)
+          !unnamed
+      in
+      let more = List.length still < List.length !unnamed in
+      unnamed := still;
+      if more then spread ()
     in
     spread ();
-    b.added <- List.map (fun (p : piece) -> if p.net = "" && not p.bare then match List.find_map (fun e -> Hashtbl.find_opt known (key e)) (ends p) with Some net -> { p with net; what = (if String.length p.what >= 2 && String.sub p.what 0 2 = "a " then net ^ String.sub p.what 1 (String.length p.what - 1) else p.what) } | None -> p else p) b.added
+    b.added <-
+      Array.to_list
+        (Array.mapi
+           (fun i (p : piece) -> if given.(i) = "" then p else { p with net = given.(i); what = (if String.length p.what >= 2 && String.sub p.what 0 2 = "a " then given.(i) ^ String.sub p.what 1 (String.length p.what - 1) else p.what) })
+           all)
   end
 
 (* A board built: its outline, in the board's own plane, and what [build] makes on it.

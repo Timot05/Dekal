@@ -413,6 +413,23 @@ let boards () =
     (List.length stubs = 6 && List.sort compare (List.map (fun (p : C.Copper.piece) -> p.net) stubs) = [ "ROW0"; "ROW0"; "ROW1"; "ROW1"; "ROW2"; "ROW2" ] && (match C.Check.check repeated with _, _, _, [] -> true | _ -> false))
     (String.concat ", " (List.map (fun (p : C.Copper.piece) -> p.what) stubs));
   check "a board: and what is made in a feature is that feature's" (stubs_feature > 0 && List.for_all (fun (p : C.Copper.piece) -> p.feature = stubs_feature) stubs) (Printf.sprintf "the feature is %d" stubs_feature);
+  (* a net goes along copper joined end to end: round an arc, through a via to another
+     layer, and not from one layer to another where no via is *)
+  let followed =
+    C.Board.built ~layers:[ C.Copper.Front; C.Copper.Back ] "followed" (C.Board.rect 30. 20.) (fun () ->
+        C.Board.part "P" ~at:(5., 5.) two;
+        C.Board.net "SIG" [ "P.2" ];
+        C.Board.trace ~width:0.2 [ C.Board.pin "P.2"; (10., 5.) ];
+        C.Board.arc ~width:0.2 ~centre:(10., 10.) ~radius:5. (-90.) 90.;
+        C.Board.via (15., 10.);
+        C.Board.trace ~side:C.Copper.Back ~width:0.2 [ (15., 10.); (25., 10.) ];
+        (* on the back, from where the front's trace starts, with no via there: not joined to it *)
+        C.Board.trace ~side:C.Copper.Back ~width:0.2 [ (10., 5.); (10., 2.) ])
+  in
+  let nets side = List.sort_uniq compare (List.filter_map (fun (p : C.Copper.piece) -> if p.on = [ side ] && not (List.mem p.what [ "P.1"; "P.2" ]) then Some p.net else None) (C.Board.pieces followed)) in
+  check "a board: a net follows copper joined end to end, round an arc and through a via, and not across layers without one"
+    (nets C.Copper.Front = [ "SIG" ] && nets C.Copper.Back = [ ""; "SIG" ] && List.exists (fun (p : C.Copper.piece) -> p.what = "SIG via") (C.Board.pieces followed))
+    (String.concat ", " (List.map (fun (p : C.Copper.piece) -> Printf.sprintf "%s on %s: %S" p.what (String.concat "+" (List.map C.Copper.said p.on)) p.net) (C.Board.pieces followed)));
   check "a board: a part cannot be put inside what is made once for several frames"
     (match C.Board.built "wrong" (C.Board.rect 10. 10.) (fun () -> C.Board.each [ Frame.identity; Frame.translate (3., 0., 0.) ] (fun () -> C.Board.part "X" two)) with _ -> false | exception Failure _ -> true)
     "it was built";
