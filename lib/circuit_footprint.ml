@@ -9,7 +9,8 @@ type shape = Circle | Rect | Oval | Roundrect of float  (** the corners' radius,
 
 type pad = {
   number : string;
-  through : bool;  (** a hole through the board, with copper on both sides *)
+  through : bool;  (** a hole through the board *)
+  plated : bool;  (** with copper on both sides and in it; a hole without is no copper at all, only a hole (a locating pin's) *)
   shape : shape;
   at : float * float;
   turn : float;  (** degrees *)
@@ -29,7 +30,7 @@ type t = {
 
 (* A footprint is only its pads, and the common ones are a line of code each: nothing
    need be read from anywhere. Lengths in millimetres, y up. *)
-let pad ?(turn = 0.) ?(drill = 0.) number shape at size = { number; through = drill > 0.; shape; at; turn; size; drill }
+let pad ?(turn = 0.) ?(drill = 0.) ?(plated = true) number shape at size = { number; through = drill > 0.; plated; shape; at; turn; size; drill }
 
 (* The box of some pads about the footprint's origin, each as wide as it reaches turned. *)
 let box_of pads =
@@ -112,7 +113,7 @@ let read path =
     | items ->
         List.filter_map
           (function
-            | List (Atom "pad" :: Atom pad_number :: Atom kind :: Atom shape :: rest) when kind = "smd" || kind = "thru_hole" ->
+            | List (Atom "pad" :: Atom pad_number :: Atom kind :: Atom shape :: rest) when kind = "smd" || kind = "thru_hole" || kind = "np_thru_hole" ->
                 let at, turn = match said "at" rest with Some [ x; y ] -> ((number x, -.number y), 0.) | Some [ x; y; a ] -> ((number x, -.number y), number a) | _ -> ((0., 0.), 0.) in
                 let size = match said "size" rest with Some [ w; h ] -> (number w, number h) | _ -> failwith (Printf.sprintf "%s: pad %s has no size" name pad_number) in
                 let drill = match said "drill" rest with Some (Atom "oval" :: w :: _) -> number w | Some (d :: _) -> number d | _ -> 0. in
@@ -124,7 +125,7 @@ let read path =
                   | "roundrect" -> Roundrect (match said "roundrect_rratio" rest with Some [ k ] -> number k | _ -> 0.25)
                   | other -> failwith (Printf.sprintf "%s: pad %s is a %s, a shape not read yet" name pad_number other)
                 in
-                Some { number = pad_number; through = kind = "thru_hole"; shape; at; turn; size; drill }
+                Some { number = pad_number; through = kind <> "smd"; plated = kind <> "np_thru_hole"; shape; at; turn; size; drill }
             | _ -> None)
           items
   in
@@ -214,7 +215,7 @@ let code ?name (f : t) =
   let called = match name with Some n -> n | None -> String.map (function ('a' .. 'z' | '0' .. '9') as c -> c | 'A' .. 'Z' as c -> Char.lowercase_ascii c | _ -> '_') f.name in
   let called = if called = "" || (called.[0] >= '0' && called.[0] <= '9') then "f_" ^ called else called in
   let pad (d : pad) =
-    Printf.sprintf "pad%s%s %S %s %s %s" (if d.turn <> 0. then Printf.sprintf " ~turn:%s" (num d.turn) else "") (if d.drill > 0. then Printf.sprintf " ~drill:%s" (num d.drill) else "") d.number
+    Printf.sprintf "pad%s%s%s %S %s %s %s" (if d.turn <> 0. then Printf.sprintf " ~turn:%s" (num d.turn) else "") (if d.drill > 0. then Printf.sprintf " ~drill:%s" (num d.drill) else "") (if d.plated then "" else " ~plated:false") d.number
       (match d.shape with Circle -> "Circle" | Rect -> "Rect" | Oval -> "Oval" | Roundrect k -> Printf.sprintf "(Roundrect %s)" (num k))
       (pair d.at) (pair d.size)
   in

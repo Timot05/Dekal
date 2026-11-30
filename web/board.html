@@ -53,7 +53,8 @@ struct V {
 }
 
 // how far inside a shape a point is (below zero): b.z says which shape
-fn inside(p: vec2f, a: vec4f, b: vec4f) -> f32 {
+fn inside(p: vec2f, a: vec4f, c: vec4f) -> f32 {
+  let b = vec4f(c.xy, c.z - 10. * floor(c.z / 10. + 0.01), c.w);   // its tens say what the piece is (lib/circuit_page.ml)
   if (b.z < 0.5) {                       // a line from a.xy to a.zw, b.x half its width
     let pa = p - a.xy; let ba = a.zw - a.xy; let l = dot(ba, ba);
     var h = 0.;

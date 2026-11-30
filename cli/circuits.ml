@@ -12,7 +12,7 @@ let usage = "mk52 board <model> [a board's name] [check [all] [fields] | loops [
 let rec run name words =
   match words with
   (* for the model's own page: every board of it, as data *)
-  | [ "scene" ] -> print_endline (Json.to_string (Json.Arr (List.map C.Page.data (Project.model name).built.boards)))
+  | [ "scene" ] -> print_endline (Json.to_string (Json.Arr (List.map (C.Page.data ~grids:false) (Project.model name).built.boards)))
   | _ -> one name words
 
 and one name words =
@@ -111,7 +111,7 @@ and one name words =
       (try Sys.remove packed with Sys_error _ -> ());
       if Sys.command (Printf.sprintf "cd %s && zip -q -j %s %s >/dev/null 2>&1" (Filename.quote dir) (Filename.quote (full packed)) (String.concat " " (List.map (fun (f : C.Gerber.written) -> Filename.quote f.name) files))) = 0
       then Printf.printf "Packed: %s\n" (full packed);
-      Printf.printf "Written in %.2f s. Not in these files: silkscreen, and anything the board's code does not say (a mask opened otherwise than round its pads).\n" (Unix.gettimeofday () -. began)
+      Printf.printf "Written in %.2f s. Not in these files: anything the board's code does not say.\n" (Unix.gettimeofday () -. began)
   | [ "view" ] ->
       let out = Place.under "boards" (file ^ ".html") in
       Out_channel.with_open_bin out (fun oc -> output_string oc (C.Page.write ~template:(Filename.concat (Place.home ()) "web/board.html") b));

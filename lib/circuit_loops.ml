@@ -37,8 +37,16 @@ type curve = Straight of point * point | Round of point * float * float * float
 let near = 1e-7
 let touch = 1e-6
 let least = 1e-6
-let joint = 5e-6
+(* where one stretch ends and the next begins: more than twice a [hair], as two stretches
+   that are one edge to within a hair may each be the one kept (and a design's places
+   given to a ten thousandth of a millimetre may meet as far apart as that) *)
+let joint = 3e-5
 let hair = 1e-5
+
+(* Where several curves meet all but at one place, the stretches of the edge can end and
+   start a hair further apart than [joint]: a gap of no more than this is bridged by a
+   straight line, a thousandth of the least a maker draws. *)
+let mend = 1e-3
 
 (* ---- A curve ---- *)
 
@@ -158,7 +166,9 @@ let beside d (spans : Sketch.t) =
          @ ring s.a d)
        (Array.to_list spans))
 
-let outline ?(grown = 0.) (shape : shape) (drawn : Sketch.t option) =
+let outline ?(grown = 0.) ?(holes = []) (shape : shape) (drawn : Sketch.t option) =
+  (* the openings in it are more of its edge: the field says which side of each is copper *)
+  let drawn = match drawn with Some spans when holes <> [] -> Some (Array.concat (spans :: holes)) | other -> other in
   let whole = List.filter (fun c -> length c > near) in
   match shape with
   | Line (a, b, r) -> whole (capsule a b (r +. grown))
@@ -186,19 +196,13 @@ let outline ?(grown = 0.) (shape : shape) (drawn : Sketch.t option) =
 
 (* ---- How far inside a shape a place is, from its numbers: below zero inside ---- *)
 
-let value (shape : shape) =
-  match core shape with
-  | None -> None
-  | Some k ->
-      Some
-        (fun p ->
-          let least = List.fold_left (fun m e -> Float.min m (match e with Seg (a, b) -> fst (to_seg p (a, b)) | Bow (o, big, from, sweep) -> fst (to_bow p (o, big, from, sweep)))) infinity k.edges in
-          if inside k.box p then -.k.r -. least else least -. k.r)
+let value = Circuit_copper.value
 
 (* ---- The loops ---- *)
 
 type found = {
   loops : curve list list;  (** each closed, what is inside on its left *)
+  mended : int;  (** gaps of no more than [mend] bridged by a straight line *)
   loose : int;  (** runs of stretches that joined into no loop: none, when all is well *)
   loose_at : (point * point) list;  (** where each such run began and where it broke off *)
   asked : int;  (** stretches the field was asked about *)
@@ -256,7 +260,9 @@ let trace ~inside curves =
   let had s =
     let m = at s 0.5 and a = at s 0. and b = at s 1. in
     let i, j = square fine m in
-    let same o = far (at o 0.5) m < least && ((far (at o 0.) a < least && far (at o 1.) b < least) || (far (at o 0.) b < least && far (at o 1.) a < least)) in
+    (* within a hair: two curves that run that close are one edge, as the field's word on
+       either side of them, a hair away, cannot tell them apart *)
+    let same o = far (at o 0.5) m < hair && ((far (at o 0.) a < hair && far (at o 1.) b < hair) || (far (at o 0.) b < hair && far (at o 1.) a < hair)) in
     let found = List.exists (fun di -> List.exists (fun dj -> List.exists same (Option.value ~default:[] (Hashtbl.find_opt once (i + di, j + dj)))) [ -1; 0; 1 ]) [ -1; 0; 1 ] in
     if not found then Hashtbl.replace once (i, j) (s :: Option.value ~default:[] (Hashtbl.find_opt once (i, j)));
     found
@@ -282,6 +288,8 @@ let trace ~inside curves =
     List.filter_map
       (fun s ->
         let x, y = at s 0.5 and hx, hy = heading s 0.5 in
+        (* a short stretch is looked at closer: another curve may pass within a hair of it *)
+        let hair = Float.min hair (0.05 *. length s) in
         let left = inside (x -. (hair *. hy), y +. (hair *. hx)) and right = inside (x +. (hair *. hy), y -. (hair *. hx)) in
         if left && not right then Some s else if right && not left then Some (backwards s) else None)
       !stretches
@@ -297,28 +305,64 @@ let trace ~inside curves =
     let a, b = square fine p in
     List.concat (List.concat_map (fun da -> List.map (fun db -> List.filter (fun i -> (not used.(i)) && far (at kept.(i) 0.) p < joint) (Option.value ~default:[] (Hashtbl.find_opt starts (a + da, b + db)))) [ -1; 0; 1 ]) [ -1; 0; 1 ])
   in
-  let loops = ref [] and loose = ref 0 and loose_at = ref [] in
+  (* the nearest start within [mend], where none is within [joint] *)
+  let mending p =
+    let a, b = square fine p and k = int_of_float (Float.ceil (mend /. fine)) in
+    let best = ref None in
+    for da = -k to k do
+      for db = -k to k do
+        List.iter (fun i -> if not used.(i) then let d = far (at kept.(i) 0.) p in if d < mend && (match !best with Some (_, e) -> d < e | None -> true) then best := Some (i, d)) (Option.value ~default:[] (Hashtbl.find_opt starts (a + da, b + db)))
+      done
+    done;
+    !best
+  in
+  let loops = ref [] and loose = ref 0 and loose_at = ref [] and mended = ref 0 and sliver = ref false in
   Array.iteri
     (fun first _ ->
       if not used.(first) then begin
         used.(first) <- true;
         let began = at kept.(first) 0. in
+        (* of the stretches that start where [c] ends, the one that turns least to the right *)
+        let best c next =
+          let hx, hy = heading c 1. in
+          let turning i = let x, y = heading kept.(i) 0. in Float.atan2 ((hx *. y) -. (hy *. x)) ((hx *. x) +. (hy *. y)) in
+          List.fold_left (fun best i -> if turning i > turning best then i else best) (List.hd next) next
+        in
         let rec follow last gone =
-          let ended = at kept.(last) 1. in
+          let ended = at last 1. in
           (* round to where it began: one stretch alone is a loop only as a whole circle *)
           let whole = match gone with [ Round (_, _, _, sweep) ] -> Float.abs sweep > turn -. 1e-9 | [ _ ] -> false | _ -> true in
           if whole && far ended began < joint then Some (List.rev gone)
           else
             match from_ ended with
-            | [] -> loose_at := (began, ended) :: !loose_at; None
+            | [] -> (
+                match (mending ended, gone) with
+                | Some (i, d), _ when (not whole) || far ended began >= d ->
+                    used.(i) <- true;
+                    incr mended;
+                    follow kept.(i) (kept.(i) :: (if d > near then [ Straight (ended, at kept.(i) 0.) ] else []) @ gone)
+                | _ when whole && far ended began < mend -> incr mended; Some (List.rev (Straight (ended, began) :: gone))
+                (* a sliver where several curves cross all but at one place, which leads nowhere:
+                   back to the corner before it, and the next way from there *)
+                | _, _ :: (before :: _ as rest) when length last < mend && from_ (at before 1.) <> [] ->
+                    let i = best before (from_ (at before 1.)) in
+                    used.(i) <- true;
+                    incr mended;
+                    follow kept.(i) (kept.(i) :: rest)
+                | _ ->
+                    let rec all_of = function [] -> 0. | c :: rest -> length c +. all_of rest in
+                    (* a run that is all sliver, shorter in all than a gap that is bridged, is no edge: left out *)
+                    if all_of gone < mend then sliver := true else loose_at := (began, ended) :: !loose_at;
+                    None)
             | next ->
-                let hx, hy = heading kept.(last) 1. in
-                let turning i = let x, y = heading kept.(i) 0. in Float.atan2 ((hx *. y) -. (hy *. x)) ((hx *. x) +. (hy *. y)) in
-                let i = List.fold_left (fun best i -> if turning i > turning best then i else best) (List.hd next) next in
+                let i = best last next in
                 used.(i) <- true;
-                follow i (kept.(i) :: gone)
+                follow kept.(i) (kept.(i) :: gone)
         in
-        match follow first [ kept.(first) ] with Some loop -> loops := loop :: !loops | None -> incr loose
+        sliver := false;
+        match follow kept.(first) [ kept.(first) ] with
+        | Some loop -> loops := loop :: !loops
+        | None -> if !sliver then incr mended else incr loose
       end)
     kept;
   (* what was cut for the asking is one curve again where it runs on *)
@@ -334,7 +378,7 @@ let trace ~inside curves =
     | first :: (_ :: _ as rest) -> ( match run_on (List.nth rest (List.length rest - 1)) first with Some c -> c :: List.filteri (fun i _ -> i < List.length rest - 1) rest | None -> first :: rest)
     | short -> short
   in
-  { loops = List.rev_map joined !loops; loose = !loose; loose_at = List.rev !loose_at; asked }
+  { loops = List.rev_map joined !loops; mended = !mended; loose = !loose; loose_at = List.rev !loose_at; asked }
 
 (* ---- What a loop goes round ---- *)
 
@@ -458,16 +502,19 @@ let gathered ?(wider = 0.) (pieces : piece array) =
     pieces;
   fun p -> Option.value ~default:[] (Hashtbl.find_opt by (square cell p))
 
-let values (pieces : piece array) = Array.map (fun (p : piece) -> match value p.shape with Some v -> v | None -> reader (field p)) pieces
+let values (pieces : piece array) = Array.map (fun (p : piece) -> match value p.shape with Some v -> v | None -> piece_reader p) pieces
 
 (* Some pieces together, each grown by a length, as one field with its edge: the pads of
    a side grown by what the solder mask is opened round them, or as they are for the
    paste. *)
-let union ?(grown = 0.) (pieces : piece list) =
-  let pieces = Array.of_list pieces in
+let union ?(grown = 0.) ?(also = []) (pieces : piece list) =
+  (* [also]: more pieces, taken as they are, not grown *)
+  let grown_ones = List.length pieces in
+  let pieces = Array.of_list (pieces @ also) in
+  let by i = if i < grown_ones then grown else 0. in
   let value = values pieces and near_piece = gathered ~wider:(Float.max 0. grown) pieces in
-  let inside p = List.exists (fun i -> value.(i) p < grown) (near_piece p) in
-  (inside, trace ~inside (List.concat_map (fun (p : piece) -> outline ~grown p.shape p.outline) (Array.to_list pieces)))
+  let inside p = List.exists (fun i -> value.(i) p < by i) (near_piece p) in
+  (inside, trace ~inside (List.concat (List.mapi (fun i (p : piece) -> outline ~grown:(by i) ~holes:p.holes p.shape p.outline) (Array.to_list pieces))))
 
 (* A pour's edge. The pour is a formula: inside the board, as far from its edge and its
    openings as the pour keeps; further than the board's clearance from every piece of
@@ -477,22 +524,40 @@ let union ?(grown = 0.) (pieces : piece list) =
    left out: [islands] is how many are kept, and how many there were. *)
 type poured = { net : string; side : side; edge : curve list list; islands : int * int; loose : int; loose_at : (point * point) list }
 
-let pour (b : Circuit_board.t) (net, side, keeps) =
+let pour (b : Circuit_board.t) (f : Circuit_board.fill) =
+  let net = f.net and side = f.side and keeps = f.margin and clearance = Option.value ~default:b.clearance f.clearance in
   let all = List.filter (fun (p : piece) -> List.mem side p.on) (Circuit_board.pieces b) in
   let others = Array.of_list (List.filter (fun (p : piece) -> p.net <> net) all) and own = List.filter (fun (p : piece) -> p.net = net && not p.bare) all in
   let holes = Array.of_list (Circuit_board.holes b) in
-  let value = values others and near_piece = gathered ~wider:b.clearance others in
+  let value = values others and near_piece = gathered ~wider:clearance others in
   let near_hole = gathered (Array.map (fun (o, d) -> piece ~bare:true "hole" ~net:"" [ side ] (disc o (0.5 *. d))) holes) in
   let board = Circuit_board.inside b in
+  let read (a : Circuit_board.placed) = let r = reader a.field in fun ((x, y) as p) -> if x < fst a.lo || y < snd a.lo || x > fst a.hi || y > snd a.hi then 1. else r p in
+  let kept_to = Option.map read f.within in
+  let keep_out = List.filter_map (fun (_, sides, a) -> if List.mem side sides then Some (read a) else None) b.keeps in
+  (* the relief round each pad of its net: its ring cleared, but for its spokes *)
+  let relieved = match f.relief with Some (gap, spoke) -> List.map (fun (pad, spokes) -> (pad, spokes, gap)) (Circuit_board.relieved b net (gap, spoke)) | None -> [] in
+  let pads = Array.of_list (List.map (fun (pad, _, _) -> pad) relieved) in
+  let pad_value = values pads and spoke_values = Array.of_list (List.map (fun (_, spokes, _) -> values (Array.of_list spokes)) relieved) in
+  let gap_of = Array.of_list (List.map (fun (_, _, g) -> g) relieved) in
+  let near_pad = gathered ~wider:(Array.fold_left Float.max 0. gap_of) pads in
+  let in_ring p = List.exists (fun i -> pad_value.(i) p < gap_of.(i) && not (Array.exists (fun s -> s p < 0.) spoke_values.(i))) (near_pad p) in
   let inside p =
     board p > keeps
-    && (not (List.exists (fun i -> value.(i) p < b.clearance) (near_piece p)))
-    && not (List.exists (fun i -> let o, d = holes.(i) in far p o < 0.5 *. d) (near_hole p))
+    && (match kept_to with Some w -> w p < 0. | None -> true)
+    && (not (List.exists (fun i -> value.(i) p < clearance) (near_piece p)))
+    && (not (List.exists (fun i -> let o, d = holes.(i) in far p o < 0.5 *. d) (near_hole p)))
+    && (not (List.exists (fun k -> k p < 0.) keep_out))
+    && not (in_ring p)
   in
+  let area_curves (a : Circuit_board.placed) = List.map of_span a.spans in
   let curves =
     List.concat_map (beside keeps) (b.outline :: b.cut)
-    @ List.concat_map (fun (p : piece) -> outline ~grown:b.clearance p.shape p.outline) (Array.to_list others)
+    @ List.concat_map (fun (p : piece) -> outline ~grown:clearance ~holes:p.holes p.shape p.outline) (Array.to_list others)
     @ List.concat_map (fun (o, d) -> ring o (0.5 *. d)) (Array.to_list holes)
+    @ (match f.within with Some a -> area_curves a | None -> [])
+    @ List.concat_map (fun (_, sides, a) -> if List.mem side sides then area_curves a else []) b.keeps
+    @ List.concat_map (fun ((pad : piece), spokes, gap) -> outline ~grown:gap pad.shape pad.outline @ List.concat_map (fun (s : piece) -> outline s.shape s.outline) spokes) relieved
   in
   let found = trace ~inside curves in
   (* the islands: each loop that goes round copper, the smallest first, so that a place is in the innermost that holds it *)
@@ -502,7 +567,7 @@ let pour (b : Circuit_board.t) (net, side, keeps) =
   let island p = let rec first i = if i >= Array.length round then None else if holds.(i) p then Some i else first (i + 1) in first 0 in
   (* a hair to the left of a curve that goes round what it bounds, which is inside it *)
   let inwards c = let x, y = at c 0.5 and hx, hy = heading c 0.5 in (x -. (1e-3 *. hy), y +. (1e-3 *. hx)) in
-  let kept = Array.make (Array.length round) false in
+  let kept = Array.make (Array.length round) f.islands in
   List.iter (fun (p : piece) -> List.iter (fun c -> let q = inwards c in if inside q then match island q with Some i -> kept.(i) <- true | None -> ()) (outline p.shape p.outline)) own;
   let edge =
     List.filteri (fun i _ -> kept.(i)) (Array.to_list round)
@@ -516,10 +581,10 @@ let pour (b : Circuit_board.t) (net, side, keeps) =
 let copper (b : Circuit_board.t) side =
   let pieces = Array.of_list (List.filter (fun (p : piece) -> (not p.bare) && List.mem side p.on) (Circuit_board.pieces b)) in
   let value = values pieces and near_piece = gathered pieces in
-  let pours = List.filter_map (fun (net, on, keeps) -> if on = side then Some (pour b (net, side, keeps)) else None) b.pours in
+  let pours = List.filter_map (fun (f : Circuit_board.fill) -> if f.side = side then Some (pour b f) else None) b.pours in
   let poured = List.map (fun (p : poured) -> within p.edge) pours in
   let inside p = List.exists (fun i -> value.(i) p < 0.) (near_piece p) || List.exists (fun w -> w p) poured in
-  let curves = List.concat_map (fun (p : piece) -> outline p.shape p.outline) (Array.to_list pieces) @ List.concat_map (fun (p : poured) -> List.concat p.edge) pours in
+  let curves = List.concat_map (fun (p : piece) -> outline ~holes:p.holes p.shape p.outline) (Array.to_list pieces) @ List.concat_map (fun (p : poured) -> List.concat p.edge) pours in
   (Array.length pieces, List.length curves, inside, trace ~inside curves, pours)
 
 (* A loop as a sketch's outline, for whatever takes one: a whole circle as two halves. *)

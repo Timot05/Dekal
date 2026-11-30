@@ -19,6 +19,12 @@ type side = Front | Back | Inner of int
 
 let said = function Front -> "front" | Back -> "back" | Inner k -> Printf.sprintf "inner layer %d" k
 
+(* What lies over a face of the board and is not copper: the solder mask, of which what
+   is drawn is where it is open; the silkscreen's ink; the solder paste. *)
+type sheet = Mask | Silk | Paste
+
+let sheet_said = function Mask -> "solder mask" | Silk -> "silkscreen" | Paste -> "paste"
+
 (* A shape as numbers too, for a page that draws it itself: a line with a width, an
    arc with a width (from an angle, counter-clockwise through a sweep, in radians), a
    rectangle with its corners rounded and turned (degrees), a circle. Or any outline
@@ -41,6 +47,10 @@ type piece = {
   bare : bool;  (** no copper: a hole, which copper keeps clear of as of another net *)
   feature : int;  (** the feature it was made in, as a solid's face has one: 0 for none *)
   outline : S.t option;  (** as it is drawn; none for a circle *)
+  holes : S.t list;  (** openings in it, each a loop inside its outline: of copper of an outline of its own alone *)
+  region : G.t option;
+      (** its field, where it is an area made of others (Circuit_area): its outline is then the curves its edge may
+          be made of, not a loop *)
   lo : float * float;
   hi : float * float;  (** its box in the plane *)
   shape : shape;
@@ -141,17 +151,18 @@ let drawn (outline : S.t) =
 
 (* ---- Pieces ---- *)
 
-let piece ?(bare = false) what ~net on (f : form) = { what; net; on; bare; feature = !G.current; outline = f.outline; lo = f.lo; hi = f.hi; shape = f.shape }
+let piece ?(bare = false) ?(holes = []) what ~net on (f : form) = { what; net; on; bare; feature = !G.current; outline = f.outline; holes; region = None; lo = f.lo; hi = f.hi; shape = f.shape }
 
 (* A shape's field, in the board's plane: of its outline, or of the circle it is. *)
-let field_of outline shape =
+let field_of ?(holes = []) outline shape =
   flat (fun () ->
       match (outline, shape) with
+      | Some drawn, _ when holes <> [] -> S.profile ~holes drawn
       | Some drawn, _ -> S.field drawn
       | None, Line ((cx, cy), _, r) -> Solid.cylinder "round" (cx, cy) r
       | None, _ -> invalid_arg "a shape with no outline that is no circle")
 
-let field (p : piece) = field_of p.outline p.shape
+let field (p : piece) = match p.region with Some g -> g | None -> field_of ~holes:p.holes p.outline p.shape
 let form_field (f : form) = field_of f.outline f.shape
 
 (* A trace: a line through points, [width] wide, a piece for each stretch. They lie
@@ -270,6 +281,17 @@ let core = function
 
 let inside k p = Array.length k = 4 && (let all = ref true in for i = 0 to 3 do if cross (sub k.((i + 1) mod 4) k.(i)) (sub p k.(i)) < 0. then all := false done; !all)
 
+(* How far inside a shape a place is, below zero inside, from its numbers alone, where it
+   has them: no program is made. *)
+let value (shape : shape) =
+  match core shape with
+  | None -> None
+  | Some k ->
+      Some
+        (fun p ->
+          let least = List.fold_left (fun m e -> Float.min m (match e with Seg (a, b) -> fst (to_seg p (a, b)) | Bow (o, big, from, sweep) -> fst (to_bow p (o, big, from, sweep)))) infinity k.edges in
+          if inside k.box p then -.k.r -. least else least -. k.r)
+
 (* How far apart two are, below zero when they are into each other (then at least
    that far), and where: between the two, at their nearest. *)
 let apart (a : core) (b : core) =
@@ -285,6 +307,20 @@ let reader field =
   let p = Prog.compile field in
   let c = Prog.ctx p and whole = Prog.whole p in
   fun (x, y) -> Prog.value p c whole [| x; y; 0. |]
+
+(* A piece's field read at many places: where it is large (an area with many openings
+   cut out of it), each place reads only what can matter there, as the kernel's octree
+   says (Octree); a small one is read whole. *)
+let piece_reader (p : piece) =
+  let f = field p in
+  let prog = Prog.compile f in
+  if prog.nodes < 200 then reader f
+  else
+    let c = Prog.ctx prog in
+    let (lx, ly), (hx, hy) = (p.lo, p.hi) in
+    let room = 0.05 *. Float.max (hx -. lx) (hy -. ly) +. 0.1 in
+    let tree = Octree.build prog c ~lo:[| lx -. room; ly -. room; -1. |] ~hi:[| hx +. room; hy +. room; 1. |] ~depth:6 in
+    fun (x, y) -> let at = [| x; y; 0. |] in Prog.value prog c (Octree.state tree at) at
 
 (* The least of [g] over what is inside [a] (where a is below zero), within a box, when
    it is under [below]: how much, and where. Both are distances, so neither changes
@@ -328,3 +364,6 @@ let near ~limit (p : piece) read_p (q : piece) read_q =
     ~lo:(Float.max (fst p.lo) (fst q.lo -. limit), Float.max (snd p.lo) (snd q.lo -. limit))
     ~hi:(Float.min (fst p.hi) (fst q.hi +. limit), Float.min (snd p.hi) (snd q.hi +. limit))
     read_p read_q
+
+(* A piece's field as a function of a place: from its numbers, or else its program. *)
+let quick (p : piece) = match (p.region, value p.shape) with None, Some v -> v | _ -> piece_reader p

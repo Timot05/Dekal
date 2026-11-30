@@ -126,9 +126,12 @@ type written = {
   loose : int;  (** runs of its edge that did not close: none, when all is well *)
 }
 
-(* [mask]: how far the solder mask is opened round a pad. Vias are covered by it. The
-   paste is on every pad that has no hole. *)
-let files ?(mask = 0.05) (b : Circuit_board.t) =
+(* The solder mask is open round every pad by the board's own measure ([mask]: another),
+   and wherever the board draws it open besides; vias are covered by it. The paste is on
+   every pad that has no hole, and wherever the board draws more. A side's silkscreen is
+   a file where the side has any. *)
+let files ?mask (b : Circuit_board.t) =
+  let mask = Option.value ~default:b.mask mask in
   let n = List.length b.layers in
   let stem = String.map (function ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-') as c -> c | _ -> '_') b.name in
   let picture ending what ?polarity holds inside (found : L.found) =
@@ -148,9 +151,13 @@ let files ?(mask = 0.05) (b : Circuit_board.t) =
     List.concat_map
       (fun (side, letter, where) ->
         let on_side = List.filter (fun (p : piece) -> List.mem side p.on) pads in
-        let open_, found = L.union ~grown:mask on_side and pasted, paste = L.union (List.filter (fun (p : piece) -> p.on = [ side ]) on_side) in
+        let drawn sheet = Circuit_board.drawings b sheet side in
+        let open_, found = L.union ~grown:mask ~also:(drawn Mask) on_side and pasted, paste = L.union ~also:(drawn Paste) (List.filter (fun (p : piece) -> p.on = [ side ] && not p.bare) on_side) in
         [ picture (Printf.sprintf ".G%sS" letter) ("Soldermask," ^ where) ~polarity:"Negative" (Printf.sprintf "where the solder mask is open on the %s" (Circuit_copper.said side)) open_ found;
-          picture (Printf.sprintf ".G%sP" letter) ("Paste," ^ where) (Printf.sprintf "the paste on the %s" (Circuit_copper.said side)) pasted paste ])
+          picture (Printf.sprintf ".G%sP" letter) ("Paste," ^ where) (Printf.sprintf "the paste on the %s" (Circuit_copper.said side)) pasted paste ]
+        @ (match drawn Silk with
+           | [] -> []
+           | ink -> let inked, silk = L.union ink in [ picture (Printf.sprintf ".G%sO" letter) ("Legend," ^ where) (Printf.sprintf "the silkscreen on the %s" (Circuit_copper.said side)) inked silk ]))
       outer
   in
   let plated, bare = holes b in

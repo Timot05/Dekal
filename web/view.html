@@ -285,6 +285,165 @@ function projection(p, aspect) {
 }
 
 // ---- The shaders ----
+// A fill of a board (lib/circuit_pour.ml, lib/circuit_page.ml), worked out at every pixel
+// it covers from the grid the kernel sends: what is near each cell, the pieces of copper
+// and the edges of areas, and for each area that reaches the cell whether the cell's
+// middle is inside it. A place is inside an area where its cell's middle is and the line
+// from there to it crosses the area's edge an even number of times. Nothing of the fill is
+// worked out beforehand; islands are not told apart.
+const filling = () => `
+struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f }
+@group(1) @binding(0) var<uniform> board: Board;
+@group(1) @binding(1) var<storage, read> fills: array<vec4f>;      // three a fill: net, layer, clearance, margin; gap, spoke, area, -; colour
+@group(1) @binding(2) var<storage, read> pieces: array<vec4f>;     // four a piece, as the copper's instances
+@group(1) @binding(3) var<storage, read> spans: array<vec4f>;      // two an edge: kind, area, then a line's ends or an arc's middle, radius, start, sweep
+@group(1) @binding(4) var<storage, read> starts: array<u32>;       // each cell's first item
+@group(1) @binding(5) var<storage, read> items: array<u32>;        // a piece; an edge (1 << 30); an area, its cell's middle out (2 << 30) or in (3 << 30)
+@group(1) @binding(6) var<storage, read> areas: array<vec2u>;      // what an area is (0 the board, 1 a fill's own, 2 kept free) and its layers
+@group(1) @binding(7) var<storage, read> relieved: array<u32>;     // a piece that is a pad its net's fills relieve
+@group(1) @binding(8) var<uniform> grid: vec4f;                    // the grid's corner, a cell's side, cells across
+struct Filled { @builtin(position) position: vec4f, @location(0) w: vec2f, @location(1) @interpolate(flat) fill: u32, @location(2) world: vec3f }
+@vertex fn fill_vertex(@builtin(vertex_index) id: u32, @builtin(instance_index) fill: u32) -> Filled {
+  var cx = array<f32, 6>(0., 1., 0., 0., 1., 1.);
+  var cy = array<f32, 6>(0., 0., 1., 1., 0., 1.);
+  let rows = f32(arrayLength(&starts) - 1u) / grid.w;
+  let w = grid.xy + vec2f(cx[id] * grid.w, cy[id] * rows) * grid.z;
+  let layer = i32(fills[3u * fill].y);
+  let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * board.heights[layer / 4][layer % 4];
+  return Filled(u.project * vec4f(world + normalize(u.eye.xyz - world) * 1.5 * u.depth.x, 1.0), w, fill, world);
+}
+${coppering.slice(coppering.indexOf('// how far inside a shape'), coppering.indexOf('@fragment fn copper_fragment'))}
+// how many times the way start p to q crosses an edge
+fn crossings(p: vec2f, q: vec2f, s0: vec4f, s1: vec4f) -> u32 {
+  let d = q - p;
+  if (s0.x < 0.5) {
+    let a = s0.zw; let e = s1.xy - a;
+    let den = d.x * e.y - d.y * e.x;
+    if (abs(den) < 1e-12) { return 0u; }
+    let t = ((a.x - p.x) * e.y - (a.y - p.y) * e.x) / den;
+    let v = ((a.x - p.x) * d.y - (a.y - p.y) * d.x) / den;
+    if (t >= 0. && t < 1. && v >= 0. && v < 1.) { return 1u; }
+    return 0u;
+  }
+  let c = s0.zw; let r = s1.x; let start = s1.y; let sweep = s1.z;
+  let f = p - c; let A = dot(d, d); let B = dot(f, d); let C = dot(f, f) - r * r;
+  let under = B * B - A * C;
+  if (under < 0. || A < 1e-20) { return 0u; }
+  let root = sqrt(under);
+  var n = 0u;
+  for (var k = 0; k < 2; k++) {
+    let t = (-B + select(-root, root, k == 1)) / A;
+    if (t < 0. || t >= 1.) { continue; }
+    let x = f + t * d;
+    let turn = 6.283185307;
+    var rel = atan2(x.y, x.x) - start;
+    if (sweep < 0.) { rel = -rel; }
+    rel = rel - turn * floor(rel / turn);
+    if (rel <= abs(sweep)) { n++; }
+  }
+  return n;
+}
+// how far start an edge
+fn from_edge(p: vec2f, s0: vec4f, s1: vec4f) -> f32 {
+  if (s0.x < 0.5) {
+    let a = s0.zw; let e = s1.xy - a; let l = dot(e, e);
+    var h = 0.;
+    if (l > 0.) { h = clamp(dot(p - a, e) / l, 0., 1.); }
+    return length(p - a - e * h);
+  }
+  let c = s0.zw; let r = s1.x; let start = s1.y; let sweep = s1.z;
+  let turn = 6.283185307;
+  var rel = atan2(p.y - c.y, p.x - c.x) - start;
+  if (sweep < 0.) { rel = -rel; }
+  rel = rel - turn * floor(rel / turn);
+  if (rel <= abs(sweep)) { return abs(length(p - c) - r); }
+  let e1 = c + r * vec2f(cos(start), sin(start));
+  let e2 = c + r * vec2f(cos(start + sweep), sin(start + sweep));
+  return min(distance(p, e1), distance(p, e2));
+}
+// whether a place is in an area, start its cell's middle
+fn in_area(a: u32, middle_in: bool, m: vec2f, p: vec2f, i0: u32, i1: u32) -> bool {
+  var n = 0u;
+  for (var k = i0; k < i1; k++) {
+    let v = items[k];
+    if ((v >> 30u) != 1u) { continue; }
+    let s = v & 0x3fffffffu;
+    if (u32(spans[2u * s].y) != a) { continue; }
+    n += crossings(m, p, spans[2u * s], spans[2u * s + 1u]);
+  }
+  return middle_in != ((n & 1u) == 1u);
+}
+// whether a place is on a spoke of a pad's relief
+fn on_spoke(p: vec2f, a: vec4f, b: vec4f, gap: f32, spoke: f32) -> bool {
+  let kind = b.z - 10. * floor(b.z / 10. + 0.01);
+  var c = a.xy; var ux = vec2f(1., 0.); var half = vec2f(b.x, b.x);
+  if (kind < 0.5) {
+    let e = a.zw - a.xy; let l = length(e);
+    c = 0.5 * (a.xy + a.zw);
+    if (l > 1e-9) { ux = e / l; }
+    half = vec2f(0.5 * l + b.x, b.x);
+  } else if (kind < 1.5) {
+    ux = vec2f(cos(b.y), sin(b.y)); half = a.zw;
+  }
+  let uy = vec2f(-ux.y, ux.x);
+  for (var j = 0; j < 4; j++) {
+    var dir = ux; var reach = half.x + gap;
+    if (j % 2 == 1) { dir = uy; reach = half.y + gap; }
+    if (j >= 2) { dir = -dir; }
+    let h = clamp(dot(p - c, dir), 0., reach);
+    if (length(p - c - dir * h) < 0.5 * spoke) { return true; }
+  }
+  return false;
+}
+@fragment fn fill_fragment(in: Filled) -> @location(0) vec4f {
+  if (beyond(in.world)) { discard; }
+  let f0 = fills[3u * in.fill]; let f1 = fills[3u * in.fill + 1u]; let f2 = fills[3u * in.fill + 2u];
+  let net = f0.x; let layer = i32(f0.y); let clearance = f0.z; let margin = f0.w;
+  let gap = f1.x; let spoke = f1.y; let own = i32(f1.z);
+  let at = floor((in.w - grid.xy) / grid.z);
+  let across = u32(grid.w); let rows = (arrayLength(&starts) - 1u) / across;
+  if (at.x < 0. || at.y < 0. || u32(at.x) >= across || u32(at.y) >= rows) { discard; }
+  let cell = u32(at.y) * across + u32(at.x);
+  let m = grid.xy + (at + 0.5) * grid.z;
+  let i0 = starts[cell]; let i1 = starts[cell + 1u];
+  var in_board = false; var in_own = own < 0; var kept = false; var edge = 1e9;
+  for (var k = i0; k < i1; k++) {
+    let v = items[k]; let t = v >> 30u; let id = v & 0x3fffffffu;
+    if (t >= 2u) {
+      let what = areas[id].x;
+      if (id == 0u) { in_board = in_area(0u, t == 3u, m, in.w, i0, i1); }
+      else if (what == 1u && i32(id) == own) { in_own = in_area(id, t == 3u, m, in.w, i0, i1); }
+      else if (what == 2u && ((areas[id].y >> u32(layer)) & 1u) == 1u && in_area(id, t == 3u, m, in.w, i0, i1)) { kept = true; }
+    } else if (t == 1u && u32(spans[2u * id].y) == 0u) {
+      edge = min(edge, from_edge(in.w, spans[2u * id], spans[2u * id + 1u]));
+    }
+  }
+  // copper of an area of its own, an electrode: that area, and nothing taken from it
+  if (f1.w > 0.5) {
+    if (!in_own) { discard; }
+  } else {
+  if (!in_board || !in_own || kept || edge < margin) { discard; }
+  for (var k = i0; k < i1; k++) {
+    let v = items[k];
+    if ((v >> 30u) != 0u) { continue; }
+    let i = v;
+    let a = pieces[4u * i + 1u]; let b = pieces[4u * i + 2u]; let col = pieces[4u * i + 3u];
+    let pl = i32(b.w);
+    if (pl != -1 && pl != layer) { continue; }
+    let d = inside(in.w, a, b);
+    if (col.w != net) { if (d < clearance) { discard; } }
+    else if (relieved[i] == 1u && gap > 0. && d < gap && d > 0. && !on_spoke(in.w, a, b, gap, spoke)) { discard; }
+  }
+  }
+  var colour = f2.rgb;
+  if (u.chosen.w == 0) {
+    colour = vec3f(0.84, 0.66, 0.30);
+    if (board.coat.w > 0.) { colour = mix(board.coat.rgb, vec3f(1.0, 0.9, 0.6), 0.22); }
+  }
+  return vec4f(colour, 1.0);
+}
+`
+
 // The model itself is not here: the kernel writes model() for each model, and it is
 // compiled between `shared` and `marching`.
 
@@ -640,7 +799,7 @@ struct Placed { @builtin(position) position: vec4f, @location(0) world: vec3f, @
 // is on the front face and the back's on the back; the layers between are inside the
 // board, and are seen when the board is hidden.
 const coppering = `
-struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2> }  // its frame in the model, and each layer's height in it
+struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f }  // its frame in the model, each layer's height in it, and its mask's colour (w: whether it has one)
 @group(1) @binding(0) var<uniform> board: Board;
 struct Laid { @builtin(position) position: vec4f, @location(0) w: vec2f, @location(1) @interpolate(flat) a: vec4f, @location(2) @interpolate(flat) b: vec4f,
               @location(3) @interpolate(flat) col: vec4f, @location(4) world: vec3f }
@@ -653,8 +812,9 @@ struct Laid { @builtin(position) position: vec4f, @location(0) w: vec2f, @locati
   let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * board.heights[layer / 4][layer % 4];
   return Laid(u.project * vec4f(world + normalize(u.eye.xyz - world) * 2.5 * u.depth.x, 1.0), w, a, b, col, world);
 }
-// how far inside a shape a point is (below zero): b.z says which shape
-fn inside(p: vec2f, a: vec4f, b: vec4f) -> f32 {
+// how far inside a shape a point is (below zero): b.z says which shape, in its units (its tens say what the piece is)
+fn inside(p: vec2f, a: vec4f, c: vec4f) -> f32 {
+  let b = vec4f(c.xy, c.z - 10. * floor(c.z / 10. + 0.01), c.w);
   if (b.z < 0.5) {                       // a line from a.xy to a.zw, b.x half its width
     let pa = p - a.xy; let ba = a.zw - a.xy; let l = dot(ba, ba);
     var h = 0.;
@@ -682,8 +842,15 @@ fn inside(p: vec2f, a: vec4f, b: vec4f) -> f32 {
   let full = clamp(0.5 - inside(in.w, in.a, in.b) / max(across, 1e-6), 0., 1.);
   if (full <= 0. || beyond(in.world)) { discard; }
   var colour = in.col.rgb;
-  // with faces not shown the board is as it is: copper, and a hole in it dark
-  if (u.chosen.w == 0 && in.col.a > -1.5) { colour = vec3f(0.82, 0.58, 0.26); }
+  // what the piece is: copper under the mask (0), copper bare at a pad (1), the mask open on the board itself (2), silkscreen (3)
+  let what = i32(floor(in.b.z / 10. + 0.01));
+  if (what == 2 && (u.chosen.w != 0 || board.coat.w == 0.)) { discard; }   // the mask is shown only on a board as it is made
+  // with faces not shown the board is as it is made: its pads bare, the rest of its copper seen through the mask
+  // where the board has one, and a hole in it dark
+  if (u.chosen.w == 0 && what < 2 && in.col.a > -1.5) {
+    colour = vec3f(0.84, 0.66, 0.30);
+    if (what == 0 && board.coat.w > 0.) { colour = mix(board.coat.rgb, vec3f(1.0, 0.9, 0.6), 0.22); }
+  }
   return vec4f(colour, full);
 }
 `
@@ -732,7 +899,7 @@ const plainly = () => plainly.made ??= device.createBindGroup({ layout: bound, e
 let mounted
 const meshes = new Map()
 // the copper's pipeline, and what a board's own numbers are bound through
-let coppered, onBoard
+let coppered, onBoard, filled, onFill
 // a cube from nothing to one along each axis, as a mesh: a part's body is one of it, its
 // three edges and its corner the instance's frame (the assets' pipeline draws it)
 const cube = () => cube.made ??= (() => {
@@ -792,12 +959,24 @@ async function graphics() {
     layout, vertex: { module: assets, entryPoint: 'asset_vertex', buffers: [threes(0, 2, 'vertex'), threes(2, 5, 'instance')] }, fragment: { module: assets, entryPoint: 'asset_fragment', targets: [{ format }] },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
   })
-  onBoard = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
+  onBoard = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] })
   const laid = device.createShaderModule({ code: shared + coppering })
   coppered = device.createRenderPipeline({
     layout: device.createPipelineLayout({ bindGroupLayouts: [bound, onBoard] }),
     vertex: { module: laid, entryPoint: 'copper_vertex', buffers: [{ stepMode: 'instance', arrayStride: 64, attributes: [0, 1, 2, 3].map(k => ({ shaderLocation: k, offset: 16 * k, format: 'float32x4' })) }] },
     fragment: { module: laid, entryPoint: 'copper_fragment', targets: [{ format, blend }] },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
+  })
+  const storage = (stages) => ({ visibility: stages, buffer: { type: 'read-only-storage' } })
+  onFill = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+    { binding: 1, ...storage(GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) }, { binding: 2, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 3, ...storage(GPUShaderStage.FRAGMENT) },
+    { binding: 4, ...storage(GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) }, { binding: 5, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 6, ...storage(GPUShaderStage.FRAGMENT) },
+    { binding: 7, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 8, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} } ] })
+  const fillsModule = device.createShaderModule({ code: shared + filling() })
+  filled = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bound, onFill] }),
+    vertex: { module: fillsModule, entryPoint: 'fill_vertex' }, fragment: { module: fillsModule, entryPoint: 'fill_fragment', targets: [{ format, blend }] },
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
   })
   lines.pipelines = pipelines('line', [3, 3, 4, 1])
@@ -995,8 +1174,8 @@ async function boarded(m, name) {
       device.queue.writeBuffer(instances, 0, pieces)
       // the front's copper on the front face, the back's on the back, the others evenly between
       const heights = Array.from({ length: 8 }, (_, l) => (layers > 1 && l < layers ? -b.thickness * l / (layers - 1) : 0))
-      const frame = device.createBuffer({ size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(frame, 0, new Float32Array([...b.x, 0, ...b.y, 0, ...b.z, 0, ...b.o, 0, ...heights]))
+      const frame = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(frame, 0, new Float32Array([...b.x, 0, ...b.y, 0, ...b.z, 0, ...b.o, 0, ...heights, ...(b.coat ?? [0, 0, 0]), b.coat ? 1 : 0]))
       // the parts' bodies: each box's edges and corner from the board's frame into the model's
       const boxes = b.bodies ? new Float32Array(Uint8Array.from(atob(b.bodies), c => c.charCodeAt(0)).buffer) : new Float32Array(0)
       const turned = (i, o) => [0, 1, 2].map(k => b.x[k] * boxes[i] + b.y[k] * boxes[i + 1] + b.z[k] * boxes[i + 2] + (o ? b.o[k] : 0))
@@ -1004,7 +1183,21 @@ async function boarded(m, name) {
       for (let i = 0; i < boxes.length; i += 15) placed.set([...turned(i), ...turned(i + 3), ...turned(i + 6), ...turned(i + 9, true), ...boxes.subarray(i + 12, i + 15)], i)
       const bodies = device.createBuffer({ size: Math.max(60, placed.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(bodies, 0, placed)
-      return { name: b.name, instances, frame, count, bodies, parts: placed.length / 15, group: device.createBindGroup({ layout: onBoard, entries: [{ binding: 0, resource: { buffer: frame } }] }) }
+      // its fills, worked out at every pixel from the grid (filling)
+      let fillGroup = null, fillCount = 0
+      if (b.fills?.length) {
+        const words = text => new Uint32Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)
+        const floats = text => new Float32Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)
+        const kept = (data, usage = GPUBufferUsage.STORAGE) => { const x = device.createBuffer({ size: Math.max(16, data.byteLength), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(x, 0, data); return x }
+        fillCount = b.fills.length
+        fillGroup = device.createBindGroup({ layout: onFill, entries: [
+          { binding: 0, resource: { buffer: frame } }, { binding: 1, resource: { buffer: kept(new Float32Array(b.fills.flat())) } },
+          { binding: 2, resource: { buffer: kept(all) } }, { binding: 3, resource: { buffer: kept(floats(b.spans)) } },
+          { binding: 4, resource: { buffer: kept(words(b.starts)) } }, { binding: 5, resource: { buffer: kept(words(b.items)) } },
+          { binding: 6, resource: { buffer: kept(new Uint32Array(b.areas.flat())) } }, { binding: 7, resource: { buffer: kept(words(b.relieved)) } },
+          { binding: 8, resource: { buffer: kept(new Float32Array(b.grid.slice(0, 4)), GPUBufferUsage.UNIFORM) } } ] })
+      }
+      return { name: b.name, feature: b.feature ?? 0, instances, frame, count, bodies, parts: placed.length / 15, fillGroup, fillCount, group: device.createBindGroup({ layout: onBoard, entries: [{ binding: 0, resource: { buffer: frame } }] }) }
     })
   } catch { m.boards = [] }
 }
@@ -1272,14 +1465,19 @@ function draw() {
       pass.setVertexBuffer(0, a.mesh.vertices); pass.setVertexBuffer(1, a.instances); pass.setIndexBuffer(a.mesh.corners, 'uint32')
       pass.drawIndexed(a.mesh.count, a.count)
     }
+    // a board is out of the picture with the feature it was built in, its copper and its parts too
+    const boards = model.boards.filter(b => !scene || !outOf(scene, b.feature))
     // the parts on the boards, each a box: before the copper, which is under them
-    if (show.assets) for (const b of model.boards) if (b.parts) {
+    if (show.assets) for (const b of boards) if (b.parts) {
       const box = cube()
       pass.setPipeline(mounted)
       pass.setVertexBuffer(0, box.vertices); pass.setVertexBuffer(1, b.bodies); pass.setIndexBuffer(box.corners, 'uint32')
       pass.drawIndexed(box.count, b.parts)
     }
-    if (show.copper) for (const b of model.boards) {
+    if (show.copper) for (const b of boards) if (b.fillGroup) {
+      pass.setPipeline(filled); pass.setBindGroup(1, b.fillGroup); pass.draw(6, b.fillCount)
+    }
+    if (show.copper) for (const b of boards) {
       pass.setPipeline(coppered); pass.setBindGroup(1, b.group); pass.setVertexBuffer(0, b.instances)
       pass.draw(6, b.count)
     }

@@ -27,7 +27,17 @@ type t = {
   touching : (int * string) list;  (** an island, and a piece of the net that lies on it *)
 }
 
-(* A field read at the middles of the cells within a box. *)
+(* A field read at the middles of the cells within a box: a function of a place. *)
+let over_fn ~x0 ~y0 ~cell ~nx ~ny read (lx, ly) (hx, hy) f =
+  let i0 = max 0 (int_of_float (Float.floor ((lx -. x0) /. cell))) and i1 = min (nx - 1) (int_of_float (Float.floor ((hx -. x0) /. cell))) in
+  let j0 = max 0 (int_of_float (Float.floor ((ly -. y0) /. cell))) and j1 = min (ny - 1) (int_of_float (Float.floor ((hy -. y0) /. cell))) in
+  for j = j0 to j1 do
+    for i = i0 to i1 do
+      f ((j * nx) + i) (read (x0 +. ((float_of_int i +. 0.5) *. cell), y0 +. ((float_of_int j +. 0.5) *. cell)))
+    done
+  done
+
+(* The same of a field of the kernel's. *)
 let over ~x0 ~y0 ~cell ~nx ~ny field (lx, ly) (hx, hy) f =
   let p = Prog.compile field in
   let c = Prog.ctx p and whole = Prog.whole p in
@@ -43,14 +53,39 @@ let over ~x0 ~y0 ~cell ~nx ~ny field (lx, ly) (hx, hy) f =
    [clearance]: what the pour keeps from other nets. [edge]: and from the board's edge.
    [cell]: how fine the islands are told apart, and how fine the pour's own edge is
    known between two cells. *)
-let fill ?(cell = 0.05) ?(cuts = []) ~outline ~pieces ~holes ~net ~side ~clearance ~edge () =
+(* [within]: an area the pour is kept to, its field and its box. [keeps]: areas it keeps
+   out of. [relief]: pads of its net it relieves, each with its spokes and the gap round
+   it. [islands]: keep the islands that reach no copper of its net. A large pour is read
+   on cells as fine as keep it to some four million. *)
+let fill ?cell ?(cuts = []) ?within ?(keeps = []) ?(relief = []) ?(islands = false) ~outline ~pieces ~holes ~net ~side ~clearance ~edge () =
   let points = List.concat_map Sketch.points (Array.to_list outline) in
   let least pick = List.fold_left (fun m p -> Float.min m (pick p)) infinity points and most pick = List.fold_left (fun m p -> Float.max m (pick p)) neg_infinity points in
-  let x0 = least fst and y0 = least snd in
-  let nx = int_of_float (Float.ceil ((most fst -. x0) /. cell)) and ny = int_of_float (Float.ceil ((most snd -. y0) /. cell)) in
-  let over = over ~x0 ~y0 ~cell ~nx ~ny in
+  let x0, y0, x1, y1 =
+    match within with
+    | Some (_, (lx, ly), (hx, hy)) -> (Float.max (least fst) lx, Float.max (least snd) ly, Float.min (most fst) hx, Float.min (most snd) hy)
+    | None -> (least fst, least snd, most fst, most snd)
+  in
+  let cell = match cell with Some c -> c | None -> Float.max 0.05 (sqrt ((x1 -. x0) *. (y1 -. y0) /. 4e6)) in
+  let x0 = x0 -. cell and y0 = y0 -. cell in
+  let nx = max 1 (int_of_float (Float.ceil ((x1 -. x0) /. cell)) + 1) and ny = max 1 (int_of_float (Float.ceil ((y1 -. y0) /. cell)) + 1) in
+  let over = over ~x0 ~y0 ~cell ~nx ~ny and piece_over (p : piece) = over_fn ~x0 ~y0 ~cell ~nx ~ny (quick p) in
   let value = Array.make (nx * ny) infinity in
-  over (Sketch.field outline) (x0, y0) (most fst, most snd) (fun k v -> value.(k) <- v +. edge);
+  over (Sketch.field outline) (x0, y0) (x0 +. (cell *. float_of_int nx), y0 +. (cell *. float_of_int ny)) (fun k v -> value.(k) <- v +. edge);
+  (* kept to an area *)
+  (* the grid is the area's box: every cell of it is read *)
+  Option.iter (fun (field, _, _) -> over field (x0, y0) (x0 +. (cell *. float_of_int nx), y0 +. (cell *. float_of_int ny)) (fun k v -> value.(k) <- Float.max value.(k) v)) within;
+  (* out of the areas kept free *)
+  List.iter (fun (field, (lx, ly), (hx, hy)) -> over field (lx -. cell, ly -. cell) (hx +. cell, hy +. cell) (fun k v -> value.(k) <- Float.max value.(k) (-.v))) keeps;
+  (* the relief round a pad: its ring cleared, but for its spokes *)
+  List.iter
+    (fun ((pad : piece), spokes, gap) ->
+      let (lx, ly), (hx, hy) = (pad.lo, pad.hi) in
+      let lo = (lx -. gap -. cell, ly -. gap -. cell) and hi = (hx +. gap +. cell, hy +. gap +. cell) in
+      let ring = Hashtbl.create 256 in
+      piece_over pad lo hi (fun k v -> Hashtbl.replace ring k (gap -. v));
+      List.iter (fun (s : piece) -> piece_over s lo hi (fun k v -> match Hashtbl.find_opt ring k with Some r -> Hashtbl.replace ring k (Float.min r v) | None -> ())) spokes;
+      Hashtbl.iter (fun k r -> value.(k) <- Float.max value.(k) r) ring)
+    relief;
   (* an opening in the board is an edge of it too *)
   List.iter
     (fun cut ->
@@ -61,7 +96,7 @@ let fill ?(cell = 0.05) ?(cuts = []) ~outline ~pieces ~holes ~net ~side ~clearan
     cuts;
   let on_side (p : piece) = List.mem side p.on in
   let grown (lx, ly) (hx, hy) = ((lx -. clearance -. cell, ly -. clearance -. cell), (hx +. clearance +. cell, hy +. clearance +. cell)) in
-  List.iter (fun (p : piece) -> if on_side p && p.net <> net then let lo, hi = grown p.lo p.hi in over (field p) lo hi (fun k v -> value.(k) <- Float.max value.(k) (clearance -. v))) pieces;
+  List.iter (fun (p : piece) -> if on_side p && p.net <> net then let lo, hi = grown p.lo p.hi in piece_over p lo hi (fun k v -> value.(k) <- Float.max value.(k) (clearance -. v))) pieces;
   List.iter (fun (at, d) -> let f = disc at (0.5 *. d) in over (form_field f) f.lo f.hi (fun k v -> value.(k) <- Float.max value.(k) (-.v))) holes;
   (* the islands *)
   let island = Array.make (nx * ny) (-1) and count = ref 0 in
@@ -87,11 +122,11 @@ let fill ?(cell = 0.05) ?(cuts = []) ~outline ~pieces ~holes ~net ~side ~clearan
     (fun (p : piece) ->
       if on_side p && p.net = net then begin
         let on = Hashtbl.create 4 in
-        over (field p) p.lo p.hi (fun k v -> if v < 0. && island.(k) >= 0 then Hashtbl.replace on island.(k) ());
+        piece_over p p.lo p.hi (fun k v -> if v < 0. && island.(k) >= 0 then Hashtbl.replace on island.(k) ());
         Hashtbl.iter (fun i () -> touching := (i, p.what) :: !touching) on
       end)
     pieces;
-  let kept = Array.make !count false in
+  let kept = Array.make !count islands in
   List.iter (fun (i, _) -> kept.(i) <- true) !touching;
   { net; side; x0; y0; cell; nx; ny; value; island; kept; touching = !touching }
 

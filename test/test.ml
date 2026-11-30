@@ -291,6 +291,17 @@ let boards () =
   near "a place 1 from an opening and 3 from the edge" (C.Board.inside holed (7., 5.)) 1.;
   check "a board: inside an opening is outside the board" (C.Board.inside holed (10., 5.) < 0.) "it is not";
   check "a board: a whole circle of trace is three arcs, joined" (match C.Check.check holed with 3, [ "A" ], _, [] -> true | _ -> false) "it is not one net in one piece";
+  (* a footprint's hole with no copper in it (a locating peg's): a hole, as a bare one is *)
+  let pegged =
+    C.Board.built "pegged" (C.Board.rect 20. 10.) (fun () ->
+        C.Board.part "J1" ~at:(10., 5.) (C.Footprint.make "pin and peg" [ C.Footprint.pad ~drill:1. "1" Circle (-2., 0.) (1.7, 1.7); C.Footprint.pad ~drill:1.5 ~plated:false "" Circle (2., 0.) (1.5, 1.5) ]);
+        C.Board.net "A" [ "J1.1" ])
+  in
+  check "a board: a footprint's hole with no copper is no copper, of no net"
+    (List.map (fun (p : C.Copper.piece) -> (p.bare, p.net)) (C.Board.pads pegged) = [ (false, "A"); (true, "") ])
+    "its pads are not a pad of A and a bare hole";
+  (let plated, bare = C.Gerber.holes pegged in
+   check "a board: and drilled with the holes without copper" (List.map snd plated = [ 1. ] && List.map snd bare = [ 1.5 ]) (Printf.sprintf "%d plated, %d bare" (List.length plated) (List.length bare)));
   (* The same from the two fields, searched for in the plane: for shapes thrown at
      random, as far apart as their numbers say, and none that is near missed. *)
   let searched (f : C.Copper.form) (g : C.Copper.form) =
@@ -437,6 +448,185 @@ let boards () =
     (let b = C.Board.built ~layers:[ C.Copper.Front; C.Copper.Inner 1; C.Copper.Inner 2; C.Copper.Back ] "ambient" (C.Board.rect 10. 10.) (fun () -> C.Board.on "G" (fun () -> C.Board.layer (C.Copper.Inner 1) (fun () -> C.Board.trace [ (1., 1.); (5., 1.) ]; Graph.within C.Board.over (fun () -> C.Board.trace [ (-1., 3.); (-5., 3.) ])))) in
      List.map (fun (p : C.Copper.piece) -> (p.net, p.on)) (C.Board.pieces b) = [ ("G", [ C.Copper.Inner 1 ]); ("G", [ C.Copper.Inner 2 ]) ])
     "it is not";
+  (* What is over a board's faces and is not copper: the silkscreen, the mask open besides
+     at the pads, more paste. A word is strokes of a pen; written for the back, or in a
+     frame turned over, it is on the back and reads from there; and each is in the files
+     the board is made from. *)
+  check "a board: a word is strokes of a pen, its capitals a size high, about its middle"
+    (let lines = C.Font.strokes ~size:6. "A1" in
+     let xs = List.concat_map (List.map fst) lines and ys = List.concat_map (List.map snd) lines in
+     List.length lines = 4 && List.fold_left Float.min infinity xs = -5. && List.fold_left Float.max neg_infinity xs = 4. && List.fold_left Float.min infinity ys = -3. && List.fold_left Float.max neg_infinity ys = 3. && C.Font.width ~size:6. "A1" = 10.)
+    (Printf.sprintf "%d strokes, %g wide" (List.length (C.Font.strokes ~size:6. "A1")) (C.Font.width ~size:6. "A1"));
+  let inked =
+    C.Board.built ~coat:(0.1, 0.3, 0.2) "inked" (C.Board.rect 30. 20.) (fun () ->
+        C.Board.part "R" ~at:(8., 10.) two;
+        C.Board.text ~size:2. (15., 15.) "L";
+        C.Board.text ~side:C.Copper.Back ~size:2. (15., 5.) "L";
+        Graph.within (Frame.chain [ Frame.translate (25., 10., 0.); C.Board.over ]) (fun () -> C.Board.stroke C.Copper.Silk ~width:0.2 [ (0., 0.); (2., 0.) ]);
+        C.Board.dot C.Copper.Mask ~radius:1.5 (22., 15.);
+        C.Board.stroke C.Copper.Paste ~width:0.4 [ (3., 3.); (5., 3.) ])
+  in
+  let on sheet side = C.Board.drawings inked sheet side in
+  let ends (p : C.Copper.piece) = match p.shape with C.Copper.Line (a, b, _) -> (a, b) | _ -> ((nan, nan), (nan, nan)) in
+  check "a board: silkscreen is on the face it is written for, and for the back it is written as in a mirror"
+    (List.map ends (on C.Copper.Silk C.Copper.Front) = [ ((14.333333333333334, 16.), (14.333333333333334, 14.)); ((14.333333333333334, 14.), (15.666666666666666, 14.)) ]
+     && List.map ends (on C.Copper.Silk C.Copper.Back) = [ ((15.666666666666666, 6.), (15.666666666666666, 4.)); ((15.666666666666666, 4.), (14.333333333333334, 4.)); ((25., 10.), (23., 10.)) ])
+    (String.concat "; " (List.map (fun p -> let (ax, ay), (bx, by) = ends p in Printf.sprintf "(%g, %g) to (%g, %g)" ax ay bx by) (on C.Copper.Silk C.Copper.Front @ on C.Copper.Silk C.Copper.Back)));
+  let made = C.Gerber.files inked in
+  let file ending = List.find_opt (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ending) made in
+  let dark ending at = match file ending with Some { inside = Some inside; _ } -> inside at | _ -> false in
+  check "a board: the silkscreen of each side is a file, where the side has any" (file ".GTO" <> None && file ".GBO" <> None && dark ".GTO" (14.34, 15.) && not (dark ".GTO" (15., 15.)) && dark ".GBO" (24., 10.)) "it is not";
+  check "a board: the mask is open round the pads and where it is drawn open; paste on the pads and where it is drawn"
+    (dark ".GTS" (22., 15.) && dark ".GTS" (7.43, 10.) && not (dark ".GTS" (7.57, 10.)) && not (dark ".GTS" (15., 10.)) && dark ".GTP" (4., 3.) && dark ".GTP" (7., 10.) && not (dark ".GTS" (22., 17.)))
+    "it is not";
+  check "a board: the page is told what each piece is, and the mask's colour"
+    (let said = Json.to_string (C.Page.data inked) in
+     let has part = let n = String.length part in let rec at i = i + n <= String.length said && (String.sub said i n = part || at (i + 1)) in at 0 in
+     has "\"coat\":[0.1,0.3,0.2]")
+    "it is not";
+  (* Copper of an outline of its own with openings cut out of it: an electrode with a
+     round opening for each light, a via of another net standing in one of them. The via
+     is as far from the copper as the opening leaves it; the front's file has the
+     openings clear; and the page and the check read the same field. *)
+  let start = Unix.gettimeofday () in
+  let openings = List.init 144 (fun k -> (2.5 +. (0.5 *. float_of_int (k mod 12)), 2.5 +. (0.5 *. float_of_int (k / 12)))) in
+  let electrode =
+    C.Board.built ~clearance:0.1 "electrode" (C.Board.rect 12. 12.) (fun () ->
+        C.Board.copper ~net:"PAD" ~holes:(List.map (fun c -> Sketch.circle "opening" c 0.175) openings) "the electrode" (Sketch.polygon [ (2., 2.); (8.5, 2.); (8.5, 8.5); (2., 8.5) ]);
+        C.Board.via ~net:"LIGHT" ~diameter:0.1 ~drill:0.05 (5., 5.))
+  in
+  let _, _, _, found = C.Check.check electrode in
+  let checked = Unix.gettimeofday () in
+  check "a board: a via in an opening of copper of another net is as far from it as the opening leaves"
+    (found = []
+     && (let solid = C.Board.built ~clearance:0.1 "solid" (C.Board.rect 12. 12.) (fun () -> C.Board.copper ~net:"PAD" "the electrode" (Sketch.polygon [ (2., 2.); (8.5, 2.); (8.5, 8.5); (2., 8.5) ]); C.Board.via ~net:"LIGHT" ~diameter:0.1 ~drill:0.05 (5., 5.)) in
+         match C.Check.check solid with _, _, _, [ C.Check.Short _ ] -> true | _ -> false)
+     && (let near = C.Board.built ~clearance:0.15 "near" (C.Board.rect 12. 12.) (fun () -> C.Board.copper ~net:"PAD" ~holes:[ Sketch.circle "opening" (5., 5.) 0.175 ] "the electrode" (Sketch.polygon [ (2., 2.); (8.5, 2.); (8.5, 8.5); (2., 8.5) ]); C.Board.via ~net:"LIGHT" ~diameter:0.1 ~drill:0.05 (5., 5.)) in
+         match C.Check.check near with _, _, _, [ C.Check.Near (_, _, d, _) ] -> Float.abs (d -. 0.125) < 3e-3 | _ -> false))
+    (String.concat "; " (List.map (function C.Check.Near (a, c, d, _) -> Printf.sprintf "%s and %s %g apart" a.what c.what d | C.Check.Short (a, c, d, _) -> Printf.sprintf "a short, %s and %s %g into each other" a.what c.what d | _ -> "something else") found));
+  let files = C.Gerber.files electrode in
+  let front = List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ".GTL") files in
+  let dark = C.Gerber.dark_in (C.Gerber.read front.text) in
+  check "a board: the front's file has the copper's openings clear, and the via in one dark"
+    (front.loose = 0 && dark (2.25, 2.25) && not (dark (2.5, 2.5)) && not (dark (5.1, 5.)) && dark (5., 5.) && not (dark (1., 1.)) && List.length front.loops = 146)
+    (Printf.sprintf "%d loops, %d runs open" (List.length front.loops) front.loose);
+  check "a board: copper with 144 openings is checked and written in a few seconds"
+    (Unix.gettimeofday () -. start < 20.)
+    (Printf.sprintf "checked in %.1f s, written in %.1f s" (checked -. start) (Unix.gettimeofday () -. checked));
+  Printf.printf "     (144 openings: checked in %.2f s, its files written in %.2f s)\n%!" (checked -. start) (Unix.gettimeofday () -. checked);
+  (* Copper as an area made of others (Circuit.Area), as a touch electrode is: a window
+     kept to one side of two lines, less an ellipse, moved in by a quarter; written in a
+     mirrored frame; with round openings round a lamp, each as big as the place is deep in
+     the electrode, and none where it is too shallow. Its field is the area that
+     description gives, mirrored; its edge, traced, is the field's; and an opening cuts
+     the electrode and nothing else. *)
+  let module A = C.Area in
+  let ellipse_ok =
+    let e = A.ellipse ~turn:30. (1., 2.) 5. 2. in
+    let deep = A.depth e in
+    List.for_all (fun k -> let t = 2. *. Float.pi *. float_of_int k /. 997. in let x = 5. *. cos t and y = 2. *. sin t in let c = cos (Float.pi /. 6.) and sn = sin (Float.pi /. 6.) in Float.abs (deep (1. +. (c *. x) -. (sn *. y), 2. +. (sn *. x) +. (c *. y))) <= 1e-3) (List.init 997 Fun.id)
+  in
+  (* the arcs are within A.tolerance of it; the sketch's field over many arcs that meet nearly in line is out by a little more *)
+  check "a board: an ellipse drawn as arcs is within a micron of it" ellipse_ok "it is not";
+  check "a board: a conic through two places, leaving them towards a third, goes through them"
+    (let deep = A.depth (A.conic (10., 0.) (10., 5.) (0., 5.) 0.9) in Float.abs (deep (10., 0.)) < 2e-4 && Float.abs (deep (0., 5.)) < 2e-4 && deep (8., 3.) > 0. && deep (11., 6.) < 0.)
+    "it does not";
+  let window = A.polygon [ (0., 0.); (20., 0.); (20., 12.); (0., 12.) ] in
+  let electrode = A.grow (-0.25) (A.sub (A.inter (A.inter window (A.half (10., 0.) 90.)) (A.half (0., 9.) 180.)) (A.ellipse (20., 0.) 5. 3.)) in
+  let deep = A.depth electrode in
+  let expected (x, y) =
+    (* by hand: in the window, left of x = 10 seen going up (so x < 10)... *)
+    let inside_window = x > 0.25 && y > 0.25 && x < 9.75 && y < 8.75 in
+    let e = (((x -. 20.) /. 5.) ** 2.) +. ((y /. 3.) ** 2.) in
+    inside_window && e > 1.
+  in
+  Random.init 41;
+  let wrong = ref 0 in
+  for _ = 1 to 20_000 do
+    let at = (Random.float 22. -. 1., Random.float 14. -. 1.) in
+    let d = deep at in
+    if Float.abs d > 0.3 && (d > 0.) <> expected at then incr wrong
+  done;
+  check "a board: an area made of others is the one the description gives" (!wrong = 0) (Printf.sprintf "%d places of 20000 wrong" !wrong);
+  let lamp = (6., 4.) in
+  let mirrored = Frame.mirror (1., 0., 0.) in
+  let touched =
+    C.Board.built ~clearance:0.1 ~layers:[ C.Copper.Front; C.Copper.Back ] "touched" (C.Board.polygon_box (-25., -5.) (25., 20.)) (fun () ->
+        Graph.within mirrored (fun () ->
+            C.Board.region ~net:"PAD0" "the electrode" electrode;
+            Graph.within (Frame.translate (fst lamp, snd lamp, 0.)) (fun () ->
+                for k = 1 to 3 do
+                  for j = 0 to 7 do
+                    let q = (Float.pi /. 4. *. float_of_int j) +. (0.3 *. float_of_int k) in
+                    let x = float_of_int k *. cos q and y = float_of_int k *. sin q in
+                    let e = deep (fst lamp +. x, snd lamp +. y) in
+                    let d = Float.min (0.35 +. (0.1 *. float_of_int k)) (2. *. (e -. 0.3)) in
+                    if e > 0. && d >= 0.35 then C.Board.clear ~radius:(0.5 *. d) (x, y)
+                  done
+                done));
+        (* a trace of another net under the electrode's place, on the back, which an opening does not cut *)
+        C.Board.trace ~net:"OTHER" ~side:C.Copper.Back ~width:0.2 [ (-6., 2.); (-6., 6.) ])
+  in
+  let pieces = C.Board.pieces touched in
+  let region = List.find (fun (p : C.Copper.piece) -> p.what = "the electrode") pieces in
+  let read = C.Copper.reader (C.Copper.field region) in
+  check "a board: an area written in a mirrored frame is there mirrored, and an opening is cut from it"
+    (read (-2., 2.) < -0.2 && read (2., 2.) > 0. && read (-.(fst lamp +. (1. *. cos 0.3)), snd lamp +. (1. *. sin 0.3)) > 0. && read (-.(fst lamp), snd lamp) < 0.)
+    (Printf.sprintf "%g at (-2, 2), %g at (2, 2), %g at the first opening, %g at the lamp" (read (-2., 2.)) (read (2., 2.)) (read (-.(fst lamp +. cos 0.3), snd lamp +. sin 0.3)) (read (-.(fst lamp), snd lamp)));
+  check "a board: an opening cuts an area of copper and not a trace"
+    (List.exists (fun (p : C.Copper.piece) -> p.net = "OTHER" && p.region = None) pieces && List.length touched.clears > 10)
+    (Printf.sprintf "%d openings" (List.length touched.clears));
+  let files = C.Gerber.files touched in
+  let front = List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ".GTL") files in
+  let dark = C.Gerber.dark_in (C.Gerber.read front.text) in
+  Random.init 43;
+  let unlike = ref 0 and asked = ref 0 in
+  for _ = 1 to 20_000 do
+    let at = (Random.float 26. -. 23., Random.float 14. -. 1.) in
+    let v = read at in
+    if Float.abs v > 1e-4 then (incr asked; if (v < 0.) <> dark at then incr unlike)
+  done;
+  check "a board: an area's edge, traced into the front's file, is its field's" (front.loose = 0 && !unlike = 0 && !asked > 19_000) (Printf.sprintf "%d of %d places unlike, %d runs open, %d loops" !unlike !asked front.loose (List.length front.loops));
+  (* A pour kept to an area, with a clearance of its own, out of an area kept free, with a
+     relief round the plated pads of its net (a ring cleared but for four spokes), and an
+     island kept though it reaches no copper. What the back's file paints is that. *)
+  let planed =
+    C.Board.built ~clearance:0.15 "planed" (C.Board.rect 40. 30.) (fun () ->
+        C.Board.part "J" ~at:(10., 15.) (C.Footprint.header 2);
+        C.Board.net "GND" [ "J.1" ];
+        C.Board.net "SIG" [ "J.2" ];
+        C.Board.trace ~side:C.Copper.Back ~width:0.2 [ C.Board.pin "J.2"; (25., 12.46) ];
+        C.Board.pour ~net:"GND" ~side:C.Copper.Back ~clearance:0.25 ~within:(A.polygon [ (2., 2.); (38., 2.); (38., 28.); (2., 28.) ]) ~relief:(0.5, 0.5) ();
+        C.Board.keep_out ~sides:[ C.Copper.Back ] (A.disc (30., 20.) 3.);
+        C.Board.pour ~net:"" ~side:C.Copper.Front ~within:(A.disc (30., 22.) 2.) ~islands:true ())
+  in
+  let files = C.Gerber.files planed in
+  let painted ending = C.Gerber.dark_in (C.Gerber.read (List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ending) files).text) in
+  let back = painted ".GBL" and front = painted ".GTL" in
+  let j1 = C.Board.pin_of planed "J.1" in
+  let at (dx, dy) = (fst j1 +. dx, snd j1 +. dy) in
+  let said = [ ("in the area, clear of everything", back (20., 25.), true); ("outside the area", back (1., 1.), false); ("in the area kept free", back (30., 20.), false);
+               ("0.2 from a trace of another net, nearer than its 0.25", back (20., 12.46 +. 0.1 +. 0.2), false); ("0.3 from it", back (20., 12.46 +. 0.1 +. 0.3), true);
+               ("in the ring round its net's plated pad, between spokes", back (at (0.85, 0.85)), false); ("on a spoke across the ring", back (at (1.1, 0.)), true);
+               ("past the ring", back (at (1.7, 1.7)), true); ("the island kept, though it reaches nothing", front (30., 22.), true) ] in
+  check "a board: a pour kept to an area, with its own clearance, a keep-out, a relief, and an island kept"
+    (List.for_all (fun (_, got, want) -> got = want) said)
+    (String.concat "; " (List.filter_map (fun (what, got, want) -> if got <> want then Some (Printf.sprintf "%s: %s" what (if got then "copper" else "none")) else None) said));
+  (* an area larger than the board, and one whose inside reaches far past its edge: each pours where it holds *)
+  let wide =
+    C.Board.built "wide" (C.Board.rect 40. 30.) (fun () ->
+        C.Board.pour ~net:"GND" ~side:C.Copper.Back ~within:(A.polygon [ (-90., -40.); (90., -40.); (90., 120.); (-90., 120.) ]) ~islands:true ();
+        C.Board.pour ~net:"VCC" ~side:C.Copper.Front ~within:(A.half (10., 0.) 90.) ~islands:true ())
+  in
+  let wide_files = C.Gerber.files wide in
+  let wide_painted ending = C.Gerber.dark_in (C.Gerber.read (List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ending) wide_files).text) in
+  check "a board: a pour kept to an area larger than the board, or to half the plane, pours where that holds"
+    (wide_painted ".GBL" (20., 15.) && wide_painted ".GBL" (1., 29.) && wide_painted ".GTL" (2., 15.) && not (wide_painted ".GTL" (15., 15.)))
+    (Printf.sprintf "back (20, 15) %b, (1, 29) %b; front (2, 15) %b, (15, 15) %b; pours: %s" (wide_painted ".GBL" (20., 15.)) (wide_painted ".GBL" (1., 29.)) (wide_painted ".GTL" (2., 15.)) (wide_painted ".GTL" (15., 15.))
+       (String.concat ", " (List.map (fun (f : C.Board.fill) -> match f.within with Some a -> Printf.sprintf "%s within (%g, %g)..(%g, %g)" f.net (fst a.lo) (snd a.lo) (fst a.hi) (snd a.hi) | None -> f.net) wide.pours)));
+  check "a board: and the grid it is read on says the same islands"
+    (match C.Board.poured planed with [ back; front ] -> C.Pour.islands back = (1, 1) && fst (C.Pour.islands front) = snd (C.Pour.islands front) && fst (C.Pour.islands front) >= 1 | _ -> false)
+    (String.concat ", " (List.map (fun p -> let k, n = C.Pour.islands p in Printf.sprintf "%d of %d" k n) (C.Board.poured planed)));
   (* A layer's edge as loops of lines and arcs, found in the plane from its field
      (Circuit.Loops): two round pads into each other are one loop round what the two
      cover; a trace that ends on the middle of one as wide as itself, where its round

@@ -27,7 +27,7 @@ let check ?(fields = false) (b : Circuit_board.t) =
   let pieces = Array.of_list (Circuit_board.pieces b) in
   let n = Array.length pieces in
   let cores = Array.map (fun (p : piece) -> core p.shape) pieces in
-  let readers = Array.map (fun (p : piece) -> lazy (reader (field p))) pieces in
+  let readers = Array.map (fun (p : piece) -> lazy (piece_reader p)) pieces in
   let group = Array.init n Fun.id in
   let rec of_ i = if group.(i) = i then i else (let r = of_ group.(i) in group.(i) <- r; r) in
   let found = ref [] in

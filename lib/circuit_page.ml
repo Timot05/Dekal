@@ -1,9 +1,19 @@
 (* A board written out for the page that draws it with the graphics card
    (web/board.html): every piece of copper as sixteen numbers, its box, its shape, its
    layer, its colour and its net, in the order they are to be drawn (the back first,
-   what goes through the board over that, the holes last); the outline as points; each
-   pour as its cells' values. The page is one file with all of it inside. *)
+   what goes through the board over that, the holes, then where the mask is open on the
+   board itself and the silkscreen); the outline as points; each pour as its cells'
+   values. The page is one file with all of it inside.
+
+   The number that says a piece's shape says what the piece is too, in its tens: copper
+   under the mask (0), copper bare at a pad (10), the mask open (20), silkscreen (30). *)
 open Circuit_copper
+
+(* Whole numbers as text: 32 bits each, then base 64. *)
+let words l =
+  let b = Bytes.create (4 * Array.length l) in
+  Array.iteri (fun i x -> Bytes.set_int32_le b (4 * i) (Int32.of_int x)) l;
+  Png.base64 (Bytes.to_string b)
 
 (* Numbers as text: 32 bits each, then base 64. *)
 let floats l =
@@ -30,42 +40,59 @@ let bodies (b : Circuit_board.t) =
 
 (* The board as data: what the page that draws it alone is written with, and what the
    model's own page asks for to draw the copper on the board where it is in the model. *)
-let data (b : Circuit_board.t) =
+let layers_all (b : Circuit_board.t) = (1 lsl List.length b.layers) - 1
+
+(* [grids]: each pour and each area of copper also as its values on a fine grid, for the
+   page a board is drawn in alone (web/board.html), worked out here; the model's page works
+   them out itself, a pixel at a time, and is not sent them. *)
+let data ?(grids = true) (b : Circuit_board.t) =
   let pieces = Circuit_board.pieces b in
   let nets = List.sort_uniq compare (List.filter (( <> ) "") (List.map (fun p -> p.net) pieces)) in
   let index = Hashtbl.create 64 in
   List.iteri (fun i n -> Hashtbl.replace index n i) nets;
   let colour net = match Hashtbl.find_opt index net with Some i -> let r, g, bl = Circuit_draw.palette.(i mod Array.length Circuit_draw.palette) in [ float_of_int r /. 255.; float_of_int g /. 255.; float_of_int bl /. 255. ] | None -> [ 0.6; 0.6; 0.6 ] in
   let layer side = let rec at i = function [] -> -1 | s :: rest -> if s = side then i else at (i + 1) rest in at 0 b.layers in
-  let numbers (p : piece) ~layer ~colour ~net =
+  let numbers ?(what = 0.) (p : piece) ~layer ~colour ~net =
     let (lx, ly), (hx, hy) = (p.lo, p.hi) in
     [ lx; ly; hx; hy ]
     @ (match p.shape with
-      | Line ((ax, ay), (bx, by), r) -> [ ax; ay; bx; by; r; 0.; 0. ]
-      | Rounded ((cx, cy), hw, hh, r, turn) -> [ cx; cy; hw; hh; r; turn *. Float.pi /. 180.; 1. ]
-      | Arc ((cx, cy), big, r, from, sweep) -> [ cx; cy; big; r; from; sweep; 2. ]
+      | Line ((ax, ay), (bx, by), r) -> [ ax; ay; bx; by; r; 0.; what ]
+      | Rounded ((cx, cy), hw, hh, r, turn) -> [ cx; cy; hw; hh; r; turn *. Float.pi /. 180.; what +. 1. ]
+      | Arc ((cx, cy), big, r, from, sweep) -> [ cx; cy; big; r; from; sweep; what +. 2. ]
       | Any -> invalid_arg "an outline of its own is not drawn from numbers")
     @ [ layer ] @ colour @ [ net ]
   in
-  let drawn (p : piece) = numbers p ~layer:(match p.on with [ s ] -> float_of_int (layer s) | _ -> -1.) ~colour:(colour p.net) ~net:(match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.) in
+  (* a pad is bare of the mask; a trace and a via are under it *)
+  let bare_at = Hashtbl.create 1024 in
+  List.iter (fun (p : piece) -> if not p.bare then Hashtbl.replace bare_at (p.what, p.lo, p.hi) ()) (Circuit_board.pads b);
+  let drawn (p : piece) =
+    numbers p ~what:(if Hashtbl.mem bare_at (p.what, p.lo, p.hi) then 10. else 0.) ~layer:(match p.on with [ s ] -> float_of_int (layer s) | _ -> -1.) ~colour:(colour p.net)
+      ~net:(match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.)
+  in
+  (* what is over the faces: the mask open on the board itself, then the silkscreen *)
+  let over sheet what colour = List.concat_map (fun side -> List.concat_map (fun (p : piece) -> if p.shape = Any then [] else numbers p ~what ~layer:(float_of_int (layer side)) ~colour ~net:(-3.)) (Circuit_board.drawings b sheet side)) [ Back; Front ] in
   (* copper of an outline of its own is drawn as a pour is: from its field's values at small cells *)
   let copper, own = List.partition (fun p -> p.shape <> Any) (List.filter (fun p -> not p.bare) pieces) in
   let on_one side = List.filter (fun p -> p.on = [ side ]) copper and through = List.filter (fun p -> List.length p.on > 1) copper in
   let holes = List.map (fun (at, d) -> piece "a hole" ~net:"" b.layers (disc at (0.5 *. d))) (Circuit_board.holes b) in
   let ordered = List.concat_map on_one (List.rev b.layers) @ through in
-  let instances = List.concat_map drawn ordered @ List.concat_map (fun h -> numbers h ~layer:(-1.) ~colour:[ 0.07; 0.07; 0.07 ] ~net:(-2.)) holes in
+  let instances =
+    List.concat_map drawn ordered @ List.concat_map (fun h -> numbers h ~layer:(-1.) ~colour:[ 0.07; 0.07; 0.07 ] ~net:(-2.)) holes @ over Mask 20. [ 0.62; 0.54; 0.32 ] @ over Silk 30. [ 0.95; 0.95; 0.91 ]
+  in
   let loop sketch = List.concat_map (fun span -> match List.rev (Sketch.points span) with _ :: rest -> List.rev rest | [] -> []) (Array.to_list sketch) in
   let outline = List.concat_map (fun span -> match List.rev (Sketch.points span) with _ :: rest -> List.rev rest | [] -> []) (Array.to_list b.outline) in
   let xs = List.map fst outline and ys = List.map snd outline in
   let num x = Json.Num x in
   let own =
+    if not grids then []
+    else
     List.map
       (fun (p : piece) ->
         let (lx, ly), (hx, hy) = (p.lo, p.hi) in
         let cell = Float.max 0.02 (Float.max (hx -. lx) (hy -. ly) /. 256.) in
         let x0 = lx -. cell and y0 = ly -. cell in
         let nx = int_of_float (Float.ceil ((hx -. lx) /. cell)) + 2 and ny = int_of_float (Float.ceil ((hy -. ly) /. cell)) + 2 in
-        let read = reader (field p) in
+        let read = piece_reader p in
         let values = List.init (nx * ny) (fun k -> read (x0 +. ((float_of_int (k mod nx) +. 0.5) *. cell), y0 +. ((float_of_int (k / nx) +. 0.5) *. cell))) in
         Json.Obj
           [ ("net", num (match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.)); ("layer", num (float_of_int (match p.on with s :: _ -> layer s | [] -> 0))); ("x0", num x0); ("y0", num y0); ("cell", num cell);
@@ -76,15 +103,115 @@ let data (b : Circuit_board.t) =
     List.map
       (fun (p : Circuit_pour.t) ->
         (* an island that was dropped is no pour: its cells are said to be outside *)
-        let values = Array.to_list (Array.mapi (fun k v -> if not (Float.is_finite v) then 1e6 else if v < 0. && not p.kept.(p.island.(k)) then Float.abs v else v) p.value) in
+        let value k = let v = p.value.(k) in if not (Float.is_finite v) then 1e6 else if v < 0. && not p.kept.(p.island.(k)) then Float.abs v else v in
+        (* a large pour is thinned to about a million cells for the page: every [by]th cell each way *)
+        let by = max 1 (int_of_float (Float.ceil (sqrt (float_of_int (p.nx * p.ny) /. 1e6)))) in
+        let nx = (p.nx + by - 1) / by and ny = (p.ny + by - 1) / by and half = by / 2 in
+        let values = List.init (nx * ny) (fun k -> let i = min (p.nx - 1) (((k mod nx) * by) + half) and j = min (p.ny - 1) (((k / nx) * by) + half) in value ((j * p.nx) + i)) in
+        let x0 = p.x0 +. (p.cell *. (float_of_int half +. 0.5)) -. (0.5 *. p.cell *. float_of_int by) and y0 = p.y0 +. (p.cell *. (float_of_int half +. 0.5)) -. (0.5 *. p.cell *. float_of_int by) in
         Json.Obj
-          [ ("net", num (match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.)); ("layer", num (float_of_int (layer p.side))); ("x0", num p.x0); ("y0", num p.y0); ("cell", num p.cell);
-            ("nx", num (float_of_int p.nx)); ("ny", num (float_of_int p.ny)); ("colour", Json.Arr (List.map num (colour p.net))); ("values", Json.Str (floats values)) ])
-      (Circuit_board.poured b)
+          [ ("net", num (match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.)); ("layer", num (float_of_int (layer p.side))); ("x0", num x0); ("y0", num y0); ("cell", num (p.cell *. float_of_int by));
+            ("nx", num (float_of_int nx)); ("ny", num (float_of_int ny)); ("colour", Json.Arr (List.map num (colour p.net))); ("values", Json.Str (floats values)) ])
+      (if grids then Circuit_board.poured b else [])
+  in
+  (* ---- The fills, drawn by the page a place at a time ----
+     The page works a fill out at every pixel it shows of it, as the kernel's rule has it
+     (Circuit_pour): in the board, as far from its edge as the fill keeps; in its area if it
+     has one, and out of the areas kept free on its layer; as far from copper of other nets
+     as its clearance, and from holes; and outside the ring round each pad of its net it
+     relieves, but for the spokes. Nothing of it is worked out here but where things are: a
+     grid over the board whose every cell lists the pieces of copper and the edges of areas
+     near it, and for each area that reaches it whether the cell's middle is inside. A place
+     is inside an area where the middle of its cell is and the line from there to it
+     crosses the area's edge an even number of times. Islands are not told apart. *)
+  let pieces_drawn = Array.of_list (ordered @ holes) in
+  let relieved_pins = Hashtbl.create 64 in
+  List.iter (fun (f : Circuit_board.fill) -> match f.relief with Some r -> List.iter (fun ((pad : piece), _) -> Hashtbl.replace relieved_pins pad.what ()) (Circuit_board.relieved b f.net r) | None -> ()) b.pours;
+  (* the areas: the board itself, then each fill's own, then those kept free *)
+  let board_spans = List.concat_map Array.to_list (b.outline :: b.cut) in
+  let regions = List.filter (fun (p : piece) -> p.region <> None) (Circuit_board.pieces b) in
+  let pour_areas = List.filter_map (fun (f : Circuit_board.fill) -> Option.map (fun (a : Circuit_board.placed) -> (1, 0, a.spans, Circuit_copper.reader a.field, Some (a.lo, a.hi))) f.within) b.pours in
+  let areas =
+    (0, layers_all b, board_spans, (fun p -> -.Circuit_board.inside b p), None)
+    :: pour_areas
+    @ List.map (fun (_, sides, (a : Circuit_board.placed)) -> (2, List.fold_left (fun m s -> m lor (1 lsl layer s)) 0 sides, a.spans, Circuit_copper.reader a.field, Some (a.lo, a.hi))) b.keeps
+    (* copper of an area of its own, an electrode: an area too, drawn as a fill that is that area alone *)
+    @ List.map (fun (p : piece) -> (1, 0, Array.to_list (Option.value ~default:[||] p.outline), Circuit_copper.quick p, Some (p.lo, p.hi))) regions
+  in
+  let first_region = 1 + List.length pour_areas + List.length b.keeps in
+  let areas = Array.of_list areas in
+  let fill_data =
+    if b.pours = [] && regions = [] then []
+    else begin
+      let points = List.concat_map Sketch.points (Array.to_list b.outline) in
+      let lx = List.fold_left (fun m (x, _) -> Float.min m x) infinity points -. 1. and hx = List.fold_left (fun m (x, _) -> Float.max m x) neg_infinity points +. 1. in
+      let ly = List.fold_left (fun m (_, y) -> Float.min m y) infinity points -. 1. and hy = List.fold_left (fun m (_, y) -> Float.max m y) neg_infinity points +. 1. in
+      let cell = Float.max 0.5 (sqrt ((hx -. lx) *. (hy -. ly) /. 250000.)) in
+      let nx = int_of_float (Float.ceil ((hx -. lx) /. cell)) and ny = int_of_float (Float.ceil ((hy -. ly) /. cell)) in
+      let lists = Array.make (nx * ny) [] in
+      let reach = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m (Option.value ~default:b.clearance f.clearance +. match f.relief with Some (g, s) -> g +. s | None -> 0.)) 0. b.pours in
+      let margin = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m f.margin) 0. b.pours in
+      let cells (x0, y0) (x1, y1) k =
+        let i0 = max 0 (int_of_float (Float.floor ((x0 -. lx) /. cell))) and i1 = min (nx - 1) (int_of_float (Float.floor ((x1 -. lx) /. cell))) in
+        let j0 = max 0 (int_of_float (Float.floor ((y0 -. ly) /. cell))) and j1 = min (ny - 1) (int_of_float (Float.floor ((y1 -. ly) /. cell))) in
+        for j = j0 to j1 do for i = i0 to i1 do k ((j * nx) + i) done done
+      in
+      (* a piece: the cells within its box and as far again as a fill may keep from it *)
+      Array.iteri (fun i (p : piece) -> let (x0, y0), (x1, y1) = (p.lo, p.hi) in cells (x0 -. reach, y0 -. reach) (x1 +. reach, y1 +. reach) (fun c -> lists.(c) <- i :: lists.(c))) pieces_drawn;
+      (* an edge of an area: eight numbers, a line's two ends or an arc's middle, radius, start and sweep *)
+      let spans = ref [] and count = ref 0 in
+      Array.iteri
+        (fun a (_, _, edge, _, _) ->
+          List.iter
+            (fun (s : Sketch.span) ->
+              let nums, box =
+                match s.arc with
+                | None -> ([ 0.; float_of_int a; fst s.a; snd s.a; fst s.b; snd s.b; 0.; 0. ], ((Float.min (fst s.a) (fst s.b), Float.min (snd s.a) (snd s.b)), (Float.max (fst s.a) (fst s.b), Float.max (snd s.a) (snd s.b))))
+                | Some ((cx, cy), ccw) ->
+                    let r = Sketch.radius s in
+                    ([ 1.; float_of_int a; cx; cy; r; Float.atan2 (snd s.a -. cy) (fst s.a -. cx); (if ccw then 1. else -1.) *. Sketch.sweep s; 0. ], ((cx -. r, cy -. r), (cx +. r, cy +. r)))
+              in
+              let room = if a = 0 then margin +. 1e-3 else 1e-3 in
+              let (x0, y0), (x1, y1) = box in
+              cells (x0 -. room, y0 -. room) (x1 +. room, y1 +. room) (fun c -> lists.(c) <- ((1 lsl 30) lor !count) :: lists.(c));
+              spans := List.rev_append nums !spans;
+              incr count)
+            edge)
+        areas;
+      (* each area that reaches a cell, and whether the cell's middle is in it *)
+      Array.iteri
+        (fun a (_, _, _, value, box) ->
+          let (x0, y0), (x1, y1) = match box with Some b -> b | None -> ((lx, ly), (hx, hy)) in
+          cells (x0, y0) (x1, y1) (fun c ->
+              let mx = lx +. ((float_of_int (c mod nx) +. 0.5) *. cell) and my = ly +. ((float_of_int (c / nx) +. 0.5) *. cell) in
+              lists.(c) <- (((if value (mx, my) < 0. then 3 else 2) lsl 30) lor a) :: lists.(c)))
+        areas;
+      let starts = Array.make ((nx * ny) + 1) 0 in
+      Array.iteri (fun c l -> starts.(c + 1) <- starts.(c) + List.length l) lists;
+      let items = Array.make starts.(nx * ny) 0 in
+      Array.iteri (fun c l -> List.iteri (fun k v -> items.(starts.(c) + k) <- v) (List.rev l)) lists;
+      let within_index = ref 0 in
+      let net_number net = match Hashtbl.find_opt index net with Some i -> float_of_int i | None -> -1. in
+      let fills =
+        List.map
+          (fun (f : Circuit_board.fill) ->
+            let within = match f.within with Some _ -> incr within_index; !within_index | None -> -1 in
+            let gap, spoke = Option.value ~default:(0., 0.) f.relief in
+            Json.Arr (List.map num ([ net_number f.net; float_of_int (layer f.side); Option.value ~default:b.clearance f.clearance; f.margin; gap; spoke; float_of_int within; 0. ] @ colour f.net @ [ 0. ])))
+          b.pours
+        @ List.mapi (fun k (p : piece) -> Json.Arr (List.map num ([ net_number p.net; float_of_int (layer (List.hd p.on)); 0.; 0.; 0.; 0.; float_of_int (first_region + k); 1. ] @ colour p.net @ [ 0. ]))) regions
+      in
+      [ ("fills", Json.Arr fills);
+        ("grid", Json.Arr (List.map num [ lx; ly; cell; float_of_int nx; float_of_int ny ]));
+        ("areas", Json.Arr (Array.to_list (Array.map (fun (kind, layers, _, _, _) -> Json.Arr [ num (float_of_int kind); num (float_of_int layers) ]) areas)));
+        ("spans", Json.Str (floats (List.rev !spans)));
+        ("starts", Json.Str (words starts)); ("items", Json.Str (words items));
+        ("relieved", Json.Str (words (Array.map (fun (p : piece) -> if Hashtbl.mem relieved_pins p.what && List.length p.on > 1 then 1 else 0) pieces_drawn))) ]
+    end
   in
   let axis k = Json.Arr (List.init 3 (fun i -> num b.frame.r.(i).(k))) in
   Json.Obj
-      [ ("name", Json.Str b.name); ("layers", Json.Arr (List.map (fun s -> Json.Str (said s)) b.layers)); ("nets", Json.Arr (List.map (fun n -> Json.Str n) nets));
+    ([ ("name", Json.Str b.name); ("feature", num (float_of_int b.feature)); ("layers", Json.Arr (List.map (fun s -> Json.Str (said s)) b.layers)); ("nets", Json.Arr (List.map (fun n -> Json.Str n) nets));
         ("names", Json.Arr (List.map (fun (p : piece) -> Json.Str p.what) (ordered @ holes))); ("instances", Json.Str (floats instances));
         ("outline", Json.Arr (List.map (fun (x, y) -> Json.Arr [ num x; num y ]) outline));
         ("cuts", Json.Arr (List.map (fun cut -> Json.Arr (List.map (fun (x, y) -> Json.Arr [ num x; num y ]) (loop cut))) b.cut));
@@ -92,7 +219,9 @@ let data (b : Circuit_board.t) =
         ("pours", Json.Arr (pours @ own));
       ("bodies", Json.Str (floats (bodies b)));
       (* where its plane is in its model: the frame's three axes and its origin, and how thick the board is *)
-      ("x", axis 0); ("y", axis 1); ("z", axis 2); ("o", Json.Arr (List.map num (Array.to_list b.frame.t))); ("thickness", num b.thickness) ]
+      ("x", axis 0); ("y", axis 1); ("z", axis 2); ("o", Json.Arr (List.map num (Array.to_list b.frame.t))); ("thickness", num b.thickness); ("drawn", num (float_of_int (Array.length pieces_drawn)));
+      ("coat", match b.coat with Some (r, g, bl) -> Json.Arr [ num r; num g; num bl ] | None -> Json.Null) ]
+    @ fill_data)
 
 let write ~template (b : Circuit_board.t) =
   let data = data b in

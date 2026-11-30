@@ -33,6 +33,26 @@ open Circuit_copper
 
 type part = { name : string; footprint : Circuit_footprint.t; at : float * float; turn : float; back : bool; colour : (float * float * float) option  (** its body's, where it is to be other than dark *); feature : int  (** the feature it was put in *) }
 
+(* An area in the board's own plane: its field and the curves its edge may be made of. *)
+type placed = { field : G.t; spans : S.span list; lo : float * float; hi : float * float }
+
+(* A net poured over what is left of a side ([pour]): within an area if it says one, so
+   far from copper of other nets, from the board's edge, from holes; out of the areas kept
+   free of fill; with a relief round each pad of its net that has a plated hole, a ring
+   cleared and four spokes across it; and its islands that reach no copper of its net
+   dropped or kept. *)
+type fill = {
+  net : string;
+  side : side;
+  within : placed option;
+  clearance : float option;  (** none: the board's own *)
+  margin : float;  (** from the board's edge and its openings *)
+  relief : (float * float) option;  (** the ring cleared round a pad, and a spoke's width *)
+  islands : bool;  (** keep those that reach no copper of its net *)
+}
+
+type keep = Fill | Copper
+
 type t = {
   name : string;
   outline : S.t;
@@ -46,9 +66,19 @@ type t = {
   mutable cut : S.t list;  (** openings cut through it, inside its outline *)
   mutable frame : Frame.t;  (** where its plane is in the model it goes with: its front is z = 0 there *)
   mutable scope : int;  (** the copied shape it was built inside (Graph.scope), which its frame is in *)
+  feature : int;  (** the feature it was built in: taken out of the model, the board is out with it *)
   mutable thickness : float;
   mutable drilled : ((float * float) * float) list;  (** vias' holes: where, and how wide *)
-  mutable pours : (string * side * float) list;  (** a net poured over a side, and how far it keeps from the edge *)
+  mutable pours : fill list;
+  mutable keeps : (keep * side list * placed) list;  (** areas kept free: of fill, or of all copper *)
+  mutable clears : (side * (float * float) * float) list;  (** round openings in the areas of copper on a side: where, and their radius *)
+  mutable drawn : (sheet * piece) list;
+      (** what is drawn over its two faces that is not copper, the last first: where the mask is open besides at the
+          pads, the silkscreen, paste besides the pads'. Each a piece as copper is, of no net, on the front or the back *)
+  mask : float;  (** how far the mask is open round a pad *)
+  coat : (float * float * float) option;
+      (** the mask's colour, where the board's picture is to show the mask: copper under it is then seen through it,
+          and only the pads bare. The plate is the design's to paint the same. *)
   mutable waiting : (int * Frame.t * (Frame.t -> unit)) list;
       (** what was made inside [each]: the scope it was made in, the frame it was made in there, and how it is made
           once that frame is known in the board's plane *)
@@ -56,6 +86,9 @@ type t = {
 
 (* The outline of a plain board, w by h, a corner at the origin. *)
 let rect w h = S.polygon ~name:(fun i -> List.nth [ "bottom edge"; "right edge"; "top edge"; "left edge" ] i) [ (0., 0.); (w, 0.); (w, h); (0., h) ]
+
+(* A plain board from one corner to the one across. *)
+let polygon_box (x0, y0) (x1, y1) = S.polygon ~name:(fun i -> List.nth [ "bottom edge"; "right edge"; "top edge"; "left edge" ] i) [ (x0, y0); (x1, y0); (x1, y1); (x0, y1) ]
 
 (* The same with its corners rounded to r. *)
 let rounded_rect w h r =
@@ -193,11 +226,129 @@ let trace ?net ?side ?(width = 0.25) points =
   made_here b (fun f -> let p = plane b f in add b (Circuit_copper.trace ~net ~side:(side_of b p side) ~width (List.map p.at points)))
 
 (* Copper of any closed outline, as it is drawn: an electrode, a shield, a pad that is
-   no rectangle. What it is called is for the reports. It is drawn in the board's own
-   plane, whatever frame this is in. *)
-let copper ?net ?side what outline =
+   no rectangle; with [holes], openings cut out of it, each a loop inside the outline (a
+   round one is Sketch.circle). What it is called is for the reports. It is drawn in the
+   board's own plane, whatever frame this is in. *)
+let copper ?net ?side ?(holes = []) what outline =
   let b = board () and net = Option.value ~default:!net_now net and side = Option.value ~default:!side_now side in
-  add b [ piece what ~net [ side ] (Circuit_copper.drawn outline) ]
+  add b [ piece ~holes what ~net [ side ] (Circuit_copper.drawn outline) ]
+
+(* ---- Copper as an area ---- *)
+
+(* A span as it lies in the board's plane. *)
+let span_in (p : plane) (s : S.span) = { s with a = p.at s.a; b = p.at s.b; arc = Option.map (fun (c, ccw) -> (p.at c, if p.mirror then not ccw else ccw)) s.arc }
+
+(* What of a span is within a box: a line cut to it; an arc kept whole where its box
+   meets it, else left out. *)
+let clipped ((lx, ly), (hx, hy)) (s : S.span) =
+  match s.arc with
+  | Some (c, _) ->
+      let r = S.radius s in
+      if fst c +. r < lx || fst c -. r > hx || snd c +. r < ly || snd c -. r > hy then None else Some s
+  | None ->
+      let (ax, ay), (bx, by) = (s.a, s.b) in
+      let dx = bx -. ax and dy = by -. ay in
+      let t0 = ref 0. and t1 = ref 1. and out = ref false in
+      List.iter
+        (fun (q, d) ->
+          if Float.abs d < 1e-15 then (if q < 0. then out := true)
+          else
+            let t = q /. d in
+            if d < 0. then t0 := Float.max !t0 t else t1 := Float.min !t1 t)
+        [ (ax -. lx, -.dx); (hx -. ax, dx); (ay -. ly, -.dy); (hy -. ay, dy) ];
+      if !out || !t0 >= !t1 then None else Some { s with a = (ax +. (!t0 *. dx), ay +. (!t0 *. dy)); b = (ax +. (!t1 *. dx), ay +. (!t1 *. dy)) }
+
+(* The box an area is in, within the board's (and a millimetre round it): the cells that
+   are inside it or on its edge, the board's box cut in four again and again where the
+   field says a cell may be either. An area with nothing in the board's box is an empty
+   box at its middle. *)
+let box_of_field b field =
+  let points = List.concat_map S.points (Array.to_list b.outline) in
+  let lx = List.fold_left (fun m (x, _) -> Float.min m x) infinity points -. 1. and hx = List.fold_left (fun m (x, _) -> Float.max m x) neg_infinity points +. 1. in
+  let ly = List.fold_left (fun m (_, y) -> Float.min m y) infinity points -. 1. and hy = List.fold_left (fun m (_, y) -> Float.max m y) neg_infinity points +. 1. in
+  let p = Prog.compile field in
+  let c = Prog.ctx p and whole = Prog.whole p in
+  let value x y = Prog.value p c whole [| x; y; 0. |] in
+  let lip = Float.max 1. (field : G.t).lip and jump = (field : G.t).jump in
+  let blo = ref (infinity, infinity) and bhi = ref (neg_infinity, neg_infinity) in
+  let take x0 y0 x1 y1 = blo := (Float.min (fst !blo) x0, Float.min (snd !blo) y0); bhi := (Float.max (fst !bhi) x1, Float.max (snd !bhi) y1) in
+  let rec go x0 y0 x1 y1 depth =
+    let mx = 0.5 *. (x0 +. x1) and my = 0.5 *. (y0 +. y1) in
+    let reach = (lip *. 0.5 *. sqrt (((x1 -. x0) ** 2.) +. ((y1 -. y0) ** 2.))) +. jump in
+    let v = value mx my in
+    if v > reach then ()
+    else if v < -.reach || depth = 0 then take x0 y0 x1 y1
+    (* a cell already within the box found adds nothing to it *)
+    else if x0 >= fst !blo && y0 >= snd !blo && x1 <= fst !bhi && y1 <= snd !bhi then ()
+    else begin
+      go x0 y0 mx my (depth - 1);
+      go mx y0 x1 my (depth - 1);
+      go x0 my mx y1 (depth - 1);
+      go mx my x1 y1 (depth - 1)
+    end
+  in
+  go lx ly hx hy 10;
+  if fst !blo > fst !bhi then (let m = (0.5 *. (lx +. hx), 0.5 *. (ly +. hy)) in (m, m)) else (!blo, !bhi)
+
+(* An area put into the board's plane from the frame [f] it was written in. *)
+let place_area b f (area : Circuit_area.t) =
+  let p = plane b f in
+  let field = Circuit_copper.flat (fun () -> G.place f area.field) in
+  let (lx, ly), (hx, hy) = box_of_field b field in
+  let room = 1e-3 in
+  let lo = (lx -. room, ly -. room) and hi = (hx +. room, hy +. room) in
+  (p, { field; spans = List.filter_map (fun s -> clipped (lo, hi) (span_in p s)) area.edge; lo; hi })
+
+(* An area as copper (Circuit_area), of the net and on the layer in force, where the
+   frame it is written in is: an electrode, a plane of a shape of its own. *)
+let region ?net ?side what (area : Circuit_area.t) =
+  let b = board () and net = Option.value ~default:!net_now net and side = Option.value ~default:!side_now side in
+  made_here b (fun f ->
+      let p, a = place_area b f area in
+      let form = { outline = Some (Array.of_list a.spans); lo = a.lo; hi = a.hi; shape = Any } in
+      add b [ { (piece what ~net [ side_of b p side ] form) with region = Some a.field } ])
+
+(* An area kept free ([Fill]: of the pours and planes; [Copper]: of every kind of copper,
+   which the fills keep out of too) on the layers said, or the layer in force; written
+   where the frame it is written in is. *)
+let keep_out ?(what = Fill) ?sides (area : Circuit_area.t) =
+  let b = board () and sides = Option.value ~default:[ !side_now ] sides in
+  made_here b (fun f -> let p, a = place_area b f area in b.keeps <- (what, List.map (side_of b p) sides, a) :: b.keeps)
+
+(* A round opening cut out of whatever area of copper ([region]) is on a side there, where
+   the frame it is written in is: a light's window in an electrode. Not out of a pad or a
+   trace. *)
+let clear ?side ~radius at =
+  let b = board () and side = Option.value ~default:!side_now side in
+  made_here b (fun f -> let p = plane b f in b.clears <- (side_of b p side, p.at at, radius) :: b.clears)
+
+(* The openings cut out of the areas of copper they are in. *)
+let cleared b =
+  if b.clears <> [] then begin
+    let near = Hashtbl.create 1024 and cell = 2. in
+    let square (x, y) = (int_of_float (Float.floor (x /. cell)), int_of_float (Float.floor (y /. cell))) in
+    List.iter (fun ((_, at, _) as c) -> Hashtbl.add near (square at) c) b.clears;
+    b.added <-
+      List.map
+        (fun (p : piece) ->
+          match p.region with
+          | None -> p
+          | Some field ->
+              let (lx, ly), (hx, hy) = (p.lo, p.hi) in
+              let i0, j0 = square (lx -. cell, ly -. cell) and i1, j1 = square (hx +. cell, hy +. cell) in
+              let mine = ref [] in
+              for i = i0 to i1 do
+                for j = j0 to j1 do
+                  List.iter (fun ((side, (x, y), r) as c) -> if List.mem side p.on && x +. r >= lx && x -. r <= hx && y +. r >= ly && y -. r <= hy then mine := c :: !mine) (Hashtbl.find_all near (i, j))
+                done
+              done;
+              if !mine = [] then p
+              else
+                let field = Circuit_copper.flat (fun () -> List.fold_left (fun f (_, at, r) -> G.subtract f (Solid.cylinder "opening" at r)) field (List.rev !mine)) in
+                let edge = Array.concat [ Option.value ~default:[||] p.outline; Array.of_list (List.concat_map (fun (_, at, r) -> Circuit_area.circle_spans at r) (List.rev !mine)) ] in
+                { p with region = Some field; outline = Some edge })
+        b.added
+  end
 
 (* A trace along a circle about [centre]: from the angle [from], in degrees
    counter-clockwise from the x axis, on through [sweep] degrees, the other way round
@@ -233,8 +384,71 @@ let hole ?(diameter = 2.2) at =
    board's own plane. *)
 let opening loop = let b = board () in b.cut <- b.cut @ [ loop ]
 
-(* A net poured over all of a side that is left (Pour). *)
-let pour ?net ?(side = Back) ?(edge = 0.3) () = let b = board () in b.pours <- b.pours @ [ (Option.value ~default:!net_now net, side, edge) ]
+(* ---- What is not copper ---- *)
+
+(* Over the board's two faces lie the solder mask, the silkscreen and the paste
+   (Circuit_copper.sheet). The mask is open round every pad, and paste is on every pad
+   that has no hole, without a word said; what is drawn here is besides that: more of
+   the mask open (a window, a word left bare), the silkscreen's ink, more paste. It is
+   drawn as copper is: in the frame it is written in, on the front unless the frame is
+   turned over or it says the back, and once for several frames inside [each]. *)
+let face_of b (p : plane) side =
+  let side = Option.value ~default:(match !side_now with Back -> Back | _ -> Front) side in
+  if side <> Front && side <> Back then failwith (Printf.sprintf "%s: the mask, the silkscreen and the paste are on the front or the back" b.name);
+  if p.back then (if side = Front then Back else Front) else side
+
+let draw b sheet side what forms = b.drawn <- List.rev_append (List.map (fun form -> (sheet, piece what ~net:"" [ side ] form)) forms) b.drawn
+
+(* A line through places, of a width; a single place is a round dot that wide. *)
+let stroke sheet ?side ?(width = 0.15) points =
+  let b = board () in
+  made_here b (fun f ->
+      let p = plane b f in
+      let at = List.map p.at points in
+      let rec stretches = function a :: (c :: _ as rest) -> stadium a c (0.5 *. width) :: stretches rest | _ -> [] in
+      draw b sheet (face_of b p side) (sheet_said sheet ^ ", a line") (match at with [ only ] -> [ disc only (0.5 *. width) ] | _ -> stretches at))
+
+(* A round of a radius. *)
+let dot sheet ?side ~radius at =
+  let b = board () in
+  made_here b (fun f -> let p = plane b f in draw b sheet (face_of b p side) (sheet_said sheet ^ ", a round") [ disc (p.at at) radius ])
+
+(* Any closed outline, as it is drawn, in the board's own plane whatever frame this is in. *)
+let area sheet ?(side = Front) outline = let b = board () in draw b sheet side (sheet_said sheet ^ ", an area") [ Circuit_copper.drawn outline ]
+
+(* A word, in strokes (Circuit_font): its capitals [size] high, its middle at [at], along
+   the x of the frame it is written in. Written for the back, or in a frame turned over,
+   it reads from the back. [width]: the pen's, 0.15 of the size unless said. *)
+let text ?(sheet = Silk) ?side ?(size = 1.) ?width at word =
+  let width = Option.value ~default:(0.15 *. size) width in
+  (* said for the back, it is written as in a mirror, to read from there *)
+  let way = if Option.value ~default:!side_now side = Back then -1. else 1. in
+  List.iter (fun line -> stroke sheet ?side ~width (List.map (fun (x, y) -> ((way *. x) +. fst at, y +. snd at)) line)) (Circuit_font.strokes ~size word)
+
+(* The same as copper: a word of traces, of a net or of none. *)
+let lettering ?net ?side ?(size = 1.) ?width at word =
+  let width = Option.value ~default:(0.15 *. size) width in
+  let net = Some (Option.value ~default:!net_now net) and way = if Option.value ~default:!side_now side = Back then -1. else 1. in
+  List.iter
+    (fun line ->
+      let line = List.map (fun (x, y) -> ((way *. x) +. fst at, y +. snd at)) line in
+      (* a dot is a trace from a place to itself *)
+      trace ?net ?side ~width (match line with [ only ] -> [ only; only ] | more -> more))
+    (Circuit_font.strokes ~size word)
+
+(* A net poured over what is left of a side (Pour): all of it, or [within] an area
+   written where the frame it is written in is. [clearance]: what it keeps from copper of
+   other nets, the board's unless said; [edge]: from the board's edge and openings;
+   [relief]: a ring of that gap cleared round each pad of its net with a plated hole, and
+   four spokes of that width across it; [islands]: keep what reaches no copper of its
+   net, which is otherwise dropped. *)
+let pour ?net ?side ?(edge = 0.3) ?clearance ?within ?relief ?(islands = false) () =
+  let b = board () and net = Option.value ~default:!net_now net in
+  let side = match side with Some s -> s | None -> if !side_now = Front && within = None then Back else !side_now in
+  let add within side = b.pours <- b.pours @ [ { net; side; within; clearance; margin = edge; relief; islands } ] in
+  match within with
+  | None -> add None side
+  | Some area -> made_here b (fun f -> let p, a = place_area b f area in add (Some a) (side_of b p side))
 
 (* The pads, each a piece of copper on its pin's net. *)
 let pads b =
@@ -252,9 +466,14 @@ let pads b =
             | Roundrect k -> rounded at w h (k *. Float.min w h) turn
           in
           let pin = p.name ^ "." ^ d.number in
-          piece pin ~net:(net_of pin) (if d.through then b.layers else [ (if p.back then Back else Front) ]) shape)
+          (* a hole with no copper in it is a hole, as a bare one is: of no net *)
+          if not d.plated then piece ~bare:true pin ~net:"" b.layers (disc at (0.5 *. if d.drill > 0. then d.drill else Float.min w h))
+          else piece pin ~net:(net_of pin) (if d.through then b.layers else [ (if p.back then Back else Front) ]) shape)
         p.footprint.pads)
     (List.rev b.parts)
+
+(* What is drawn on a sheet over a side, besides what the pads say of it. *)
+let drawings b sheet side = List.rev (List.filter_map (fun (s, (p : piece)) -> if s = sheet && p.on = [ side ] then Some p else None) b.drawn)
 
 (* All its copper. *)
 let pieces b = pads b @ b.copper @ List.rev b.added
@@ -264,8 +483,44 @@ let holes b =
   b.drilled
   @ List.concat_map (fun (p : part) -> List.filter_map (fun (d : Circuit_footprint.pad) -> if d.through && d.drill > 0. then Some (fst (placed p d), d.drill) else None) p.footprint.pads) b.parts
 
+(* The pads of a net with a plated hole through the board: those a fill of the net
+   relieves, each with its four spokes (a disc's along the board's axes, a rectangle's
+   along its sides), as far out as the pad reaches and the gap past it. *)
+let relieved b net (gap, spoke) =
+  let net_of = nets_of b in
+  List.concat_map
+    (fun (p : part) ->
+      List.filter_map
+        (fun (d : Circuit_footprint.pad) ->
+          let pin = p.name ^ "." ^ d.number in
+          if d.through && d.plated && d.drill > 0. && net_of pin = net then begin
+            let at, turn = placed p d and w, h = d.size in
+            let pad = List.find (fun (q : piece) -> q.what = pin) (pads b) in
+            let turn = match d.shape with Circle -> 0. | _ -> turn in
+            let spokes =
+              List.map
+                (fun k ->
+                  let reach = (if k mod 2 = 0 then 0.5 *. w else 0.5 *. h) +. gap and a = (turn +. (90. *. float_of_int k)) *. Float.pi /. 180. in
+                  piece (pin ^ " spoke") ~net [] (stadium at (fst at +. (reach *. cos a), snd at +. (reach *. sin a)) (0.5 *. spoke)))
+                [ 0; 1; 2; 3 ]
+            in
+            Some (pad, spokes)
+          end
+          else None)
+        p.footprint.pads)
+    b.parts
+
 (* Its pours, each worked out against the rest of its copper. *)
-let poured b = List.map (fun (net, side, edge) -> Circuit_pour.fill ~outline:b.outline ~cuts:b.cut ~pieces:(pieces b) ~holes:(holes b) ~net ~side ~clearance:b.clearance ~edge ()) b.pours
+let poured b =
+  List.map
+    (fun (f : fill) ->
+      let keeps = List.filter_map (fun (_, sides, (a : placed)) -> if List.mem f.side sides then Some (a.field, a.lo, a.hi) else None) b.keeps in
+      Circuit_pour.fill ~outline:b.outline ~cuts:b.cut ~pieces:(pieces b) ~holes:(holes b) ~net:f.net ~side:f.side ~clearance:(Option.value ~default:b.clearance f.clearance) ~edge:f.margin
+        ?within:(Option.map (fun (a : placed) -> (a.field, a.lo, a.hi)) f.within)
+        ~keeps
+        ~relief:(match f.relief with Some (gap, spoke) -> List.map (fun (pad, spokes) -> (pad, spokes, gap)) (relieved b f.net (gap, spoke)) | None -> [])
+        ~islands:f.islands ())
+    b.pours
 
 (* The boards built while a model was built, latest first: they go with what the
    model's program writes (Emit), so a command that has the model has its boards. *)
@@ -283,6 +538,7 @@ let inside b =
 let settled b =
   List.iter (fun (scope, local, make) -> List.iter (fun frame -> make (Frame.chain [ Frame.inverse b.frame; frame; local ])) (G.sits_in ~outer:b.scope scope)) (List.rev b.waiting);
   b.waiting <- [];
+  cleared b;
   if List.exists (fun (p : piece) -> p.net = "" && not p.bare) b.added then begin
     (* A net goes along copper that is joined end to end on a layer: from a pad to the
        trace that starts on it, along the trace's stretches, through a via to the other
@@ -301,7 +557,7 @@ let settled b =
         List.iter
           (fun (d : Circuit_footprint.pad) ->
             let net = net_of (p.name ^ "." ^ d.number) in
-            if net <> "" then List.iter (fun side -> Hashtbl.replace known (key (fst (placed p d)) side) net) (if d.through then b.layers else [ (if p.back then Back else Front) ]))
+            if net <> "" && d.plated then List.iter (fun side -> Hashtbl.replace known (key (fst (placed p d)) side) net) (if d.through then b.layers else [ (if p.back then Back else Front) ]))
           p.footprint.pads)
       b.parts;
     List.iter (fun (p : piece) -> if p.net <> "" && not p.bare then List.iter (fun k -> if not (Hashtbl.mem known k) then Hashtbl.replace known k p.net) (places p)) b.added;
@@ -334,9 +590,9 @@ let settled b =
 (* A board built: its outline, in the board's own plane, and what [build] makes on it.
    It goes with the model being built, where the frame this is called in is: its front
    at that frame's z = 0. *)
-let built ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) ?(thickness = 1.6) name outline build =
+let built ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) ?(thickness = 1.6) ?(mask = 0.05) ?coat name outline build =
   if !building <> None then failwith (Printf.sprintf "%s: a board is built inside another's" name);
-  let b = { name; outline; layers; clearance; edge = Option.value ~default:clearance edge; parts = []; nets = []; copper = []; added = []; cut = []; frame = !G.ambient; scope = !G.scope; thickness; drilled = []; pours = []; waiting = [] } in
+  let b = { name; outline; layers; clearance; edge = Option.value ~default:clearance edge; parts = []; nets = []; copper = []; added = []; cut = []; frame = !G.ambient; scope = !G.scope; feature = !G.current; thickness; drilled = []; pours = []; keeps = []; clears = []; drawn = []; mask; coat; waiting = [] } in
   building := Some b;
   let net_was = !net_now and side_was = !side_now in
   net_now := "";
@@ -352,4 +608,4 @@ let built ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) ?(thickness = 1.6
 let plate b = S.extrude ~holes:(b.cut @ List.filter_map (fun (at, d) -> if d >= 1. then Some (S.circle "hole" at (0.5 *. d)) else None) (holes b)) ~lo:(-.b.thickness) ~hi:0. b.outline
 
 (* A board built, as its solid: what a model of a board is. *)
-let make ?clearance ?edge ?layers ?thickness name outline build = plate (built ?clearance ?edge ?layers ?thickness name outline build)
+let make ?clearance ?edge ?layers ?thickness ?mask ?coat name outline build = plate (built ?clearance ?edge ?layers ?thickness ?mask ?coat name outline build)
