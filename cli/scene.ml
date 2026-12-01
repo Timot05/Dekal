@@ -149,6 +149,7 @@ let feature ?(faces = []) ?paint ?alone (f : Graph.feature) =
   in
   Json.Obj
     [ ("id", int f.fid); ("name", Json.Str f.fname); ("path", Json.Str f.path); ("file", Json.Str f.file); ("line", int f.line); ("parent", int f.parent); ("group", Json.Bool f.group); ("frame", frame); ("colour", colour paint);
+      ("hides", match f.hides with Some h -> num h | None -> Json.Null);
       ("alone", match alone with Some bodies -> Json.Arr (List.map (fun (b, ways) -> Json.Arr [ int b; Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) ways) ]) bodies) | None -> Json.Null);
       ("faces", Json.Arr (List.map (fun (name, id) -> Json.Obj [ ("name", Json.Str name); ("id", int id) ]) faces)) ]
 
@@ -487,6 +488,10 @@ let scene name view =
     | _ -> Json.Null
   in
   let painted b = match List.find_opt (fun (f : Graph.feature) -> f.fid = p.feature.(bodies.bodies.(b).node)) m.built.features with Some f -> colour (coloured m f) | None -> Json.Null in
+  (* the part a body is of, by its name, as the clash check has it (Project.things): for the page's picture of what
+     is into what, which leaves out the pairs the design says are meant (Clash.allow) *)
+  let top, named = Project.part_of m in
+  let part b = Json.Str (named (top p.feature.(bodies.bodies.(b).node))) in
   (* MK52_COPIES=0: every copy written out where it is, as before there were copies, to hold the one against the other *)
   let s = Shader.model ~shared:(Sys.getenv_opt "MK52_COPIES" <> Some "0") p bodies in
   let g = Shader.decisions p bodies (Prog.ctx p) s ~lo:m.lo ~hi:m.hi in
@@ -499,7 +504,8 @@ let scene name view =
       ("sketches", Json.Arr (List.map sketch m.built.sketches));
       ("assets", Json.Arr (List.map asset m.built.assets));
       ("boards", int (List.length m.built.boards));
-      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("frame", sits i); ("colour", painted i) ]) bodies.bodies)));
+      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("frame", sits i); ("colour", painted i); ("part", part i) ]) bodies.bodies)));
+      ("meant", Json.Arr (List.map (fun (a, b) -> Json.Arr [ Json.Str a; Json.Str b ]) m.built.meant));
       ("shader", Json.Str s.text);
       ("gates", Json.Obj [ ("lo", vec g.lo); ("cell", num g.cell); ("cells", Json.Arr (Array.to_list (Array.map int g.cells))); ("width", int Shader.width) ]) ]
 

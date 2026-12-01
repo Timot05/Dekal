@@ -59,6 +59,7 @@ type feature = {
   parent : int;
   frame : Frame.t option;  (** in the world *)
   colour : Colour.t option;  (** its own: what is made inside it is that colour too, unless it has one of its own *)
+  hides : float option;  (** how much of what is behind it it hides, where its colour says less than all ("#rrggbbaa"): the page shows it seen through so much at first *)
   group : bool;
   mutable result : t option;  (** what it built; of a group, the features in it together *)
   scope : int;  (** the copied shape it was made inside ([scope]): 0, none *)
@@ -106,12 +107,12 @@ let within frame build =
   Fun.protect ~finally:(fun () -> ambient := fst saved; coords := snd saved) build
 
 (* What [build] makes, made in a feature of that name, in [frame] if one is given and of
-   [colour] ("#rrggbb") if one is given. [result]: the feature's solid, from what was
+   [colour] ("#rrggbb", or "#rrggbbaa" to be seen through) if one is given. [result]: the feature's solid, from what was
    built. *)
 let named ?frame ?colour ~group (file, line, _, _) fname build result =
   let run () =
-    let colour = Option.map Colour.of_string colour in
-    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; group; result = None; scope = !scope; each = [] } in
+    let hides = Option.bind colour Colour.hides and colour = Option.map Colour.of_string colour in
+    let f = { fid = List.length !features + 1; fname; path = prefix () ^ fname; file; line; parent = !current; frame = Option.map (fun _ -> !ambient) frame; colour; hides; group; result = None; scope = !scope; each = [] } in
     features := f :: !features;
     current := f.fid;
     Fun.protect ~finally:(fun () -> current := f.parent) (fun () ->

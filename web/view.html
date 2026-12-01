@@ -199,6 +199,7 @@
     <div class="group">
       <button id="cutting" aria-pressed="false" title="Cut the picture by a plane: what is beyond it is left out, and the solid is shown cut, hatched">Section</button>
       <button id="measuring" aria-pressed="false" title="Measure between two points of the model: click one, then the other. What is measured stays over the picture until it is removed.">Measure</button>
+      <button id="clashing" aria-pressed="false" title="The picture faded, and red where one part is inside another, seen through whatever is in front. What the design says is meant (Clash.allow) is left out. Bought parts are held against the solids only, not against each other.">Clash</button>
     </div>
     </div>
   </div>
@@ -613,7 +614,7 @@ struct Uniforms {
   back: vec4f,                                          // the colour behind the model
   grid: vec4f,                                          // the gates' grid: where it starts, and a cell's side
   size: vec4f,                                          // the picture's width and height, tan of half the view, the march's step
-  depth: vec4f,                                         // how near the surface counts as on it, the near plane, the far plane
+  depth: vec4f,                                         // how near the surface counts as on it, the near plane, the far plane; and for Clash (clashes): 1 where a thing is drawn alone, 2 where the others paint what of it is inside them
   cells: vec4i,                                         // the grid's cells along x, y and z
   chosen: vec4i,                                        // the feature picked out, the last feature made in it, the face picked out (-1: none), whether faces are shown
   project: mat4x4f,                                     // the world to the picture, for what is drawn over the model
@@ -929,8 +930,21 @@ fn cross_box(in: Box) -> Crossed {
 }
 struct Found { @location(0) hit: vec4f, @location(1) tint: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn boxed(in: Box) -> Found {
+  // With Clash the box is drawn again over one thing drawn alone, whose depth is in [prior]: a pixel whose place
+  // on that thing's skin is in this box and inside this body, by more than touching, is painted. The place is
+  // only as near the skin as the march finds it, so that much more is let be.
+  if (u.depth.w == 2.0) {
+    let z = textureLoad(prior, vec2i(in.position.xy), 0);
+    if (z >= 1.0) { discard; }
+    let uv = vec2f(2.0 * in.position.x - u.size.x, u.size.y - 2.0 * in.position.y) / u.size.y;
+    let rd = normalize(u.forward.xyz + u.size.z * (uv.x * u.right.xyz + uv.y * u.up.xyz));
+    let along = u.depth.y / (1.0 - z * (u.depth.z - u.depth.y) / u.depth.z);
+    let own = within(u.eye.xyz + rd * (along / dot(rd, u.forward.xyz)));
+    if (any(own < in.lo) || any(own >= in.hi) || model(own) > -(0.02 + 2.0 * u.depth.x)) { discard; }
+    return Found(vec4f(0.0), vec4f(0.93, 0.12, 0.1, 1.0), 0.0);
+  }
   // a body that is seen through (body.tint.w: how much it hides) is not here at the pixels it leaves out
-  if (sheer(in.position, body.tint.w)) { discard; }
+  if (u.depth.w == 0.0 && sheer(in.position, body.tint.w)) { discard; }
   let o = cross_box(in);
   if (!o.hit) { discard; }
   return Found(vec4f(o.normal, o.along), vec4f(body.tint.rgb, 1.0), deep(o.at));
@@ -995,7 +1009,7 @@ fn lit_part(in: Placed) -> vec4f {
 // a part: what the model shows from outside, and a board's parts; seen through as far as its feature is, and
 // as all the parts are set to be (u.line.w)
 @fragment fn part_fragment(in: Placed) -> @location(0) vec4f {
-  if (sheer(in.position, in.colour.a * u.line.w)) { discard; }
+  if (u.depth.w == 0.0 && sheer(in.position, in.colour.a * u.line.w)) { discard; }
   return lit_part(in);
 }
 `
@@ -1112,6 +1126,11 @@ let solid
 // what a shader that reads no table of gates is given: the uniforms, and a table of nothing
 // and no colours
 let nothing, unpainted
+// Clash: whether what is into what is shown; the pictures it is worked out in; the uniforms as a thing drawn alone
+// and as the others painting are given them (depth.w), and what lays the red over the picture
+let clashing = false, clash = null, uniformsAlone, uniformsClash, reds, washing
+const alonely = () => alonely.made ??= device.createBindGroup({ layout: bound, entries: [{ binding: 0, resource: { buffer: uniformsAlone } }, { binding: 1, resource: nothing }, { binding: 2, resource: unpainted }] })
+const clashly = () => clashly.made ??= device.createBindGroup({ layout: bound, entries: [{ binding: 0, resource: { buffer: uniformsClash } }, { binding: 1, resource: nothing }, { binding: 2, resource: unpainted }] })
 const plainly = () => plainly.made ??= device.createBindGroup({ layout: bound, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: nothing }, { binding: 2, resource: unpainted }] })
 // the assets' pipeline, and each mesh the page has been given, by its number: its
 // vertices and corners on the graphics card. A mesh is asked for once.
@@ -1148,6 +1167,8 @@ async function graphics() {
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   layout = device.createPipelineLayout({ bindGroupLayouts: [bound] })
   uniforms = device.createBuffer({ size: 2464, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  uniformsAlone = device.createBuffer({ size: 2464, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  uniformsClash = device.createBuffer({ size: 2464, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   hits = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   relayed = device.createPipelineLayout({ bindGroupLayouts: [bound, hits] })
   ofBody = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { hasDynamicOffset: true, minBindingSize: 80 } }] })
@@ -1156,6 +1177,17 @@ async function graphics() {
   const reads = device.createShaderModule({ code: shared + framing + reaching })
   unfaced = device.createRenderPipeline({ layout: relayed, vertex: { module: reads, entryPoint: 'whole' }, fragment: { module: reads, entryPoint: 'unfaced', targets: [{ format }] },
                                           depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' } })
+  // Clash's last pass: the picture faded towards what is behind it, and what was painted laid over it, red
+  reds = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
+  const fades = device.createShaderModule({ code: shared + framing + `
+@group(1) @binding(0) var painted: texture_2d<f32>;
+@fragment fn washed(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let red = textureLoad(painted, vec2i(at.xy), 0);
+  if (red.a > 0.0) { return vec4f(red.rgb, 0.92); }
+  return vec4f(u.back.rgb, 0.6);
+}` })
+  washing = device.createRenderPipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [bound, reds] }), vertex: { module: fades, entryPoint: 'whole' },
+    fragment: { module: fades, entryPoint: 'washed', targets: [{ format, blend: { color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } } }] } })
   solid = device.createRenderPipeline(boxed(device.createShaderModule({ code: shared + 'fn model(p: vec3f) -> f32 { return -1.0; }\n' + framing + boxing })))
   nothing = device.createTexture({ size: [1, 1], format: 'rgba32uint', usage: GPUTextureUsage.TEXTURE_BINDING }).createView()
   unpainted = painted([]).createView()
@@ -1226,7 +1258,7 @@ async function regained(lost) {
   if (losses > 1) { said = `The graphics card was lost to the page again${lostTo}. Load the page again.`; panel(); return }
   try {
     // nothing made with the card that was lost is of use to the new one
-    plainly.made = null; cube.made = null; meshes.clear(); solids.clear(); cuts.clear(); pipes.clear(); found = null; depth = null
+    plainly.made = null; alonely.made = null; clashly.made = null; clash = null; cube.made = null; meshes.clear(); solids.clear(); cuts.clear(); pipes.clear(); found = null; depth = null
     for (const kind of [lines, dots]) { kind.buffer = null; kind.count = 0 }
     await graphics()
     written = null; follow(); lay()
@@ -1267,7 +1299,7 @@ function sized() {
 // A model as the page holds it: what each way of drawing needs of it, made when that
 // way is first asked for.
 const held = (s, name) => ({ name, view: `&solo=${s.solo}&hide=${s.hidden.join(',')}`, off: new Uint32Array(32), source: s.shader, large: s.shader.length > heavy, gates: s.gates, colours: s.features.filter(f => f.colour), compiled: null, regions: null, assets: [], boards: [],
-                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, frame: b.frame ?? upright, colour: b.colour ?? [0.76, 0.73, 0.68] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
+                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, frame: b.frame ?? upright, colour: b.colour ?? [0.76, 0.73, 0.68], part: b.part ?? '' })), meant: new Set((s.meant ?? []).flatMap(([a, b]) => [a + '\n' + b, b + '\n' + a])), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
 // A model's one shader is long to compile where it is long: a second or two for each
 // million characters, on one core. One longer than this is not compiled for marching
 // at all, while the model has regions: its first picture is by them (readied).
@@ -1304,7 +1336,11 @@ const meshed = id => {
 function carried(data) {
   const [vertices, corners] = new Uint32Array(data, 0, 2)
   const kept = (usage, from, bytes) => { const b = device.createBuffer({ size: Math.max(4, bytes), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data, from, bytes); return b }
-  return { vertices: kept(GPUBufferUsage.VERTEX, 8, 24 * vertices), corners: kept(GPUBufferUsage.INDEX, 8 + 24 * vertices, 4 * corners), count: corners }
+  // how far its furthest point is from its own origin: for the box an instance of it is in (clashes)
+  const points = new Float32Array(data, 8, 6 * vertices)
+  let reach = 0
+  for (let i = 0; i < points.length; i += 6) reach = Math.max(reach, Math.hypot(points[i], points[i + 1], points[i + 2]))
+  return { vertices: kept(GPUBufferUsage.VERTEX, 8, 24 * vertices), corners: kept(GPUBufferUsage.INDEX, 8 + 24 * vertices, 4 * corners), count: corners, reach }
 }
 
 // A model's bodies made ready as triangles, for Mesh. The kernel is asked to mesh those
@@ -1366,12 +1402,12 @@ const meshedOf = m => m.bodies.filter(b => solids.get(b.mesh)).length
 async function assembled(m, assets) {
   // by mesh: where each of it is, and the feature each is of
   const by = new Map()
-  for (const a of assets) if (a.mesh) { const of = by.get(a.mesh) ?? by.set(a.mesh, { frames: [], features: [] }).get(a.mesh); of.frames.push(...a.x, ...a.y, ...a.z, ...a.o, ...(a.colour ?? [0.84, 0.79, 0.68]), 1); of.features.push(a.feature) }
-  const made = await Promise.all([...by].map(async ([id, { frames, features }]) => {
+  for (const a of assets) if (a.mesh) { const of = by.get(a.mesh) ?? by.set(a.mesh, { frames: [], features: [], names: new Set() }).get(a.mesh); of.frames.push(...a.x, ...a.y, ...a.z, ...a.o, ...(a.colour ?? [0.84, 0.79, 0.68]), 1); of.features.push(a.feature); of.names.add(a.name) }
+  const made = await Promise.all([...by].map(async ([id, { frames, features, names }]) => {
     const instances = device.createBuffer({ size: 4 * frames.length, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
     const placed = new Float32Array(frames)
     device.queue.writeBuffer(instances, 0, placed)
-    return { mesh: await meshed(id), instances, count: frames.length / 16, placed, features }
+    return { mesh: await meshed(id), instances, count: frames.length / 16, placed, features, names: [...names] }
   }))
   m.dimmed = null
   // in place of those it had, where what is shown of it changed
@@ -1697,9 +1733,14 @@ function draw() {
   // where it cannot, a model that can is on its way, and this one stays as it was
   if (ready) model.off = switched() ?? model.off
   if (ready && model.dimmed !== fainted) dim(model)
-  if (ready) device.queue.writeBuffer(uniforms, 0, uniformed(w, h, back, model.off, through()))
-  // by regions the picture is two passes: the regions find each pixel's hit, then the compiled shader gives it its face
   const finding = ready && !solidly && r
+  const colliding = clashing && finding
+  if (ready) {
+    const us = uniformed(w, h, back, model.off, through())
+    device.queue.writeBuffer(uniforms, 0, us)
+    if (colliding) for (const [buffer, as] of [[uniformsAlone, 1], [uniformsClash, 2]]) { us[39] = as; device.queue.writeBuffer(buffer, 0, us) }
+  }
+  // by regions the picture is two passes: the regions find each pixel's hit, then the compiled shader gives it its face
   if (finding) {
     if (found?.width != w || found.height != h) {
       found?.destroy()
@@ -1798,6 +1839,7 @@ function draw() {
     }
   }
   pass.end()
+  if (colliding) clashes(encoder, w, h)
   if (timing) {
     encoder.resolveQuerySet(timer.queries, 0, 2, timer.resolved, 0)
     encoder.copyBufferToBuffer(timer.resolved, 0, timer.read, 0, 16)
@@ -1815,6 +1857,82 @@ function draw() {
       status()
     })
   }
+}
+
+// Clash: where one thing is inside another, painted red over the picture and seen through whatever is in front.
+// Each body that is shown is drawn alone, which gives how deep its skin is at every pixel; then the bodies whose
+// boxes meet its own draw their boxes over that, and each paints the pixels whose place on the skin is inside it
+// (boxing, boxed): its regions' shaders say so near its own skin, and its cells that are solid all through say
+// so further in. So nothing is worked out ahead, and it is as true as the picture is: of the skin that faces the
+// eye. A pair the design says is meant (Clash.allow, by the parts' names) is not held against each other. What
+// is only shown, a bought part's triangles, has no inside: each mesh's instances are drawn alone like a body,
+// and the bodies paint on them; two bought parts are not held against each other, nor are a board's parts that
+// are drawn as boxes. As the kernel's own check has it (mk52 clash), which says how far and is exact where this
+// lets be what is no deeper than the march is fine.
+function clashes(encoder, w, h) {
+  if (clash?.width != w || clash.height != h) {
+    for (const t of clash?.all ?? []) t.destroy()
+    const made = (format, usage) => device.createTexture({ size: [w, h], format, usage: GPUTextureUsage.RENDER_ATTACHMENT | usage })
+    const far = made('depth32float', GPUTextureUsage.TEXTURE_BINDING), alone = made('depth32float', GPUTextureUsage.TEXTURE_BINDING), deep = made('depth32float', 0)
+    const red = made('rgba8unorm', GPUTextureUsage.TEXTURE_BINDING), spare = made(format, 0)
+    const read = texture => device.createBindGroup({ layout: behind, entries: [{ binding: 0, resource: texture.createView() }] })
+    clash = { width: w, height: h, all: [far, alone, deep, red, spare], far, alone, deep, red, spare, nothingBehind: read(far), aloneBehind: read(alone),
+              reds: device.createBindGroup({ layout: reds, entries: [{ binding: 0, resource: red.createView() }] }) }
+  }
+  const clear = (texture, keep) => ({ view: texture.createView(), loadOp: 'clear', storeOp: keep ? 'store' : 'discard', clearValue: [0, 0, 0, 0] })
+  const depthOf = (texture, keep) => ({ view: texture.createView(), depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard', depthClearValue: 1 })
+  // nothing painted yet, and nothing in front of a thing drawn alone
+  encoder.beginRenderPass({ colorAttachments: [clear(clash.red, true)], depthStencilAttachment: depthOf(clash.far, true) }).end()
+  // each body that is shown, with the box it is in: its regions' boxes are in its own frame
+  const shown = []
+  model.bodies.forEach((b, i) => {
+    const made = cuts.get(b.regions)
+    if (!made || model.off[i >> 5] >>> (i & 31) & 1) return
+    made.box ??= made.runs.reduce(([lo, hi], run) => [lo.map((v, k) => Math.min(v, run.lo[k])), hi.map((v, k) => Math.max(v, run.hi[k]))], [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]])
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], fr = b.frame
+    for (let c = 0; c < 8; c++) {
+      const own = [0, 1, 2].map(k => made.box[c >> k & 1][k])
+      const q = [0, 1, 2].map(k => fr.o[k] + fr.x[k] * own[0] + fr.y[k] * own[1] + fr.z[k] * own[2])
+      for (const k of [0, 1, 2]) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]) }
+    }
+    shown.push({ i, made, part: b.part, lo, hi })
+  })
+  const meet = (a, b) => [0, 1, 2].every(k => a.lo[k] <= b.hi[k] && b.lo[k] <= a.hi[k])
+  // the others painting over a thing drawn alone
+  const paint = others => {
+    const pass = encoder.beginRenderPass({ colorAttachments: [clear(found, false), { view: clash.red.createView(), loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: depthOf(clash.deep, false) })
+    pass.setBindGroup(0, clashly()); pass.setBindGroup(2, clash.aloneBehind)
+    for (const o of others) {
+      pass.setBindGroup(1, model.bodily, [256 * o.i]); pass.setVertexBuffer(0, o.made.buffer)
+      for (const run of o.made.runs) { pass.setPipeline(run.pipeline); pass.draw(36, run.count, 0, run.first) }
+    }
+    pass.end()
+  }
+  for (const one of shown) {
+    const others = shown.filter(o => o.i != one.i && !model.meant.has(one.part + '\n' + o.part) && meet(one, o))
+    if (!others.length) continue
+    const pass = encoder.beginRenderPass({ colorAttachments: [clear(found, false), clear(found.tinted, false)], depthStencilAttachment: depthOf(clash.alone, true) })
+    pass.setBindGroup(0, alonely()); pass.setBindGroup(1, model.bodily, [256 * one.i]); pass.setBindGroup(2, clash.nothingBehind); pass.setVertexBuffer(0, one.made.buffer)
+    for (const run of one.made.runs) if (!run.cells || section.on) { pass.setPipeline(run.pipeline); pass.draw(36, run.count, 0, run.first) }
+    pass.end()
+    paint(others)
+  }
+  // what is only shown: every instance of a mesh at once
+  if (show.assets) for (const a of model.assets) {
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
+    for (let j = 0; j < a.count; j++) for (const k of [0, 1, 2]) { lo[k] = Math.min(lo[k], a.placed[16 * j + 9 + k] - a.mesh.reach); hi[k] = Math.max(hi[k], a.placed[16 * j + 9 + k] + a.mesh.reach) }
+    const others = shown.filter(o => !a.names.every(name => model.meant.has(name + '\n' + o.part)) && meet({ lo, hi }, o))
+    if (!others.length) continue
+    const pass = encoder.beginRenderPass({ colorAttachments: [clear(clash.spare, false)], depthStencilAttachment: depthOf(clash.alone, true) })
+    pass.setBindGroup(0, alonely()); pass.setPipeline(parted)
+    pass.setVertexBuffer(0, a.mesh.vertices); pass.setVertexBuffer(1, a.instances); pass.setIndexBuffer(a.mesh.corners, 'uint32')
+    pass.drawIndexed(a.mesh.count, a.count)
+    pass.end()
+    paint(others)
+  }
+  const over = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'load', storeOp: 'store' }] })
+  over.setPipeline(washing); over.setBindGroup(0, plainly()); over.setBindGroup(1, clash.reds); over.draw(3)
+  over.end()
 }
 
 // The lines and dots over the model: the extracted edges and corners (of the whole model
@@ -1991,6 +2109,9 @@ async function take(name, view, basis = scene?.name == name ? scene.features : n
       const now = new Map([...keys(s.features)].map(([id, key]) => [key, id])), anew = id => now.get(before.get(id)) ?? 0
       solo = solo && anew(solo); hidden = new Set([...hidden].map(anew).filter(Boolean)); feature = feature && anew(feature)
       faint = new Map([...faint].flatMap(([f, share]) => (f == 0 ? [[0, share]] : anew(f) ? [[anew(f), share]] : []))); fainted++
+    } else {
+      // a model come to the front: what its code says is seen through (a colour #rrggbbaa) is, at first
+      faint = new Map(s.features.filter(f => f.hides != null).map(f => [f.id, Math.max(0.1, f.hides)])); fainted++
     }
     if (again(s)) return take(name, viewed(), s.features)
     const found = await (await fetch('/edges' + about(name))).json()
@@ -2274,6 +2395,7 @@ $('cutAt').oninput = () => { section.at = +$('cutAt').value; cutbar(); moving();
 $('cutNumber').onchange = () => { if ($('cutNumber').value !== '') section.at = +$('cutNumber').value; cutbar(); changed() }
 $('cutFlip').onclick = () => { section.flip = !section.flip; $('cutFlip').setAttribute('aria-pressed', section.flip); changed() }
 $('measuring').onclick = () => { measuring = !measuring; started = null; $('measuring').setAttribute('aria-pressed', measuring); canvas.classList.toggle('measuring', measuring); lay(); panel() }
+$('clashing').onclick = () => { clashing = !clashing; $('clashing').setAttribute('aria-pressed', clashing); status(); changed() }
 for (const [id, on] of [['faces', faces], ['cutting', section.on], ['measuring', measuring]]) $(id).setAttribute('aria-pressed', on)
 // Faces changes what a model needs made ready: set, kept, and the model in front made ready for it.
 $('faces').onclick = async () => {
