@@ -144,11 +144,8 @@
   #viewbar button { all: unset; box-sizing: border-box; height: var(--bar); padding: 0 var(--s3); font-size: 12px; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
   #viewbar button + button { border-left: 1px solid var(--rule); }
   #viewbar button:hover { color: var(--ink); background: var(--hover); }
-  #viewbar button[aria-pressed="true"] { color: var(--accent); background: var(--accent-wash); font-weight: 600; }
+  #viewbar button[aria-pressed="true"] { color: var(--ink); box-shadow: inset 0 -2px 0 var(--accent); }
   #viewbar button:disabled { color: var(--ink-3); pointer-events: none; }
-  /* which layer of a board's copper is drawn: a choice among the buttons */
-  #viewbar select { box-sizing: border-box; height: var(--bar); margin: 0; padding: 0 var(--s2); border: 0; border-left: 1px solid var(--rule); border-radius: 0; font: inherit; font-size: 12px; color: var(--ink-2); background: var(--paper); cursor: pointer; }
-  #viewbar select + button { border-left: 1px solid var(--rule); }
   /* the cut's own bar: its axis, where along it, and which side is left out */
   #cutbar { align-items: center; }
   #cutbar input[type=range] { width: 220px; margin: 0 var(--s3); accent-color: var(--accent); }
@@ -196,7 +193,6 @@
       <button id="showSketches" aria-pressed="false" title="The outlines of its sketches">Sketches</button>
       <button id="showFrames" aria-pressed="true" title="The frames its features sit in">Frames</button>
       <button id="showCopper" aria-pressed="true" title="The copper of the model's circuit boards (lib/circuit.ml), drawn on each board where it is: every piece on its layer, a net a colour. With Faces off it is copper's own colour.">Copper</button>
-      <select id="copperLayer" hidden aria-label="Which layer of copper is drawn" title="Which layers of a circuit board's copper are drawn. All: every layer at its own height in the board, which is seen into, the deeper the fainter, with the vias through it. Or one layer alone, those inside the board too (a ground plane, a power plane)."></select>
       <button id="showAssets" aria-pressed="true" title="What the model shows from outside, each where its code puts it: STEP files and meshes, and the parts on its circuit boards, each a box as big as the part. They are seen only: nothing is cut by them, and a click goes through them.">Assets</button>
       <button id="faces" aria-pressed="true" title="Each face in a colour of its own, and what is picked out shown. Off: the object as it is, every part in the colour its code gives it, grey where it gives none.">Faces</button>
     </div>
@@ -240,7 +236,7 @@ const partsHide = 1   // how much the parts hide of what is behind them: all, as
 // whole model. A thing hides as much as its feature and every feature that one was made in, together. [fainted]
 // counts the changes, for what is kept on the graphics card to know it is behind.
 let faint = new Map(), fainted = 0
-let layerShown = null, layeredFor = null   // the one layer of a board's copper that is drawn; none: all of them, as the board is seen into
+const layerShown = null   // the one layer of a board's copper that is drawn; none: all of them, as the board is seen into (the page offers no choice)
 // How a board is seen into: how much fainter each layer deeper is, how solid a fill is, how dark a layer's shadow
 // on the one under it, how much the board bends the line of sight (glass and epoxy: 1.5), and how far apart its
 // layers are drawn (1: as they are).
@@ -647,6 +643,24 @@ fn shutting(at: vec4f) {
   for (var i = 0u; i < 8u; i++) { shut[i] = u.off[i] | u.through[8u * kind + i]; }
 }
 @group(0) @binding(2) var paint: texture_2d<f32>;  // the colour of each feature that has one, by its number, in a row
+// The light on a surface facing n, seen along rd, of a colour: a soft light all round, brighter from over the
+// picture than from under it; the key, from over the eye's shoulder, a little warm; and a faint shine where the
+// key glances off it.
+fn lit(n: vec3f, rd: vec3f, base: vec3f) -> vec3f {
+  let key = normalize(-rd + 0.45 * u.up.xyz - 0.3 * u.right.xyz);
+  let round = mix(vec3f(0.27, 0.26, 0.25), vec3f(0.44, 0.43, 0.41), 0.5 + 0.5 * dot(n, u.up.xyz));
+  let shine = 0.1 * pow(max(dot(reflect(rd, n), key), 0.0), 24.0);
+  return base * (round + 0.6 * max(dot(n, key), 0.0) * vec3f(1.0, 0.98, 0.94)) + shine;
+}
+// Neutral: a part with no colour of its own, and what is not picked out. Warm, as the page is.
+const neutral = vec3f(0.76, 0.73, 0.68);
+const quiet = vec3f(0.62, 0.6, 0.56);
+// A face's colour where each has its own: one of a few muted, warm ones, those of faces next in number apart.
+fn face_colour(face: i32) -> vec3f {
+  var palette = array<vec3f, 10>(vec3f(0.56, 0.70, 0.60), vec3f(0.83, 0.60, 0.49), vec3f(0.88, 0.79, 0.56), vec3f(0.56, 0.64, 0.74), vec3f(0.79, 0.64, 0.36),
+                                 vec3f(0.79, 0.60, 0.65), vec3f(0.50, 0.69, 0.68), vec3f(0.66, 0.61, 0.77), vec3f(0.66, 0.69, 0.48), vec3f(0.76, 0.72, 0.66));
+  return palette[(u32(abs(face)) * 7u) % 10u];
+}
 // Whether a point is beyond the cut, and so left out of the picture.
 fn beyond(p: vec3f) -> bool { return dot(u.cut.xyz, p) - u.cut.w > 4.0 * u.depth.x; }
 `
@@ -666,16 +680,15 @@ fn deep(h: vec3f) -> f32 { return clamp(u.depth.z / (u.depth.z - u.depth.y) * (1
 // face (or, with faces not shown, by the colour of its part), lit from over the eye's shoulder,
 // and at its depth, for what is drawn over the model.
 fn surfaced(h: vec3f, normal: vec3f, rd: vec3f, face: i32, feat: i32) -> Seen {
-  var base = vec3f(0.7);
+  var base = neutral;
   if (u.chosen.w == 0) {
     // the part's own colour, where its code gave it one
     let own = textureLoad(paint, vec2u(u32(clamp(feat, 0, i32(textureDimensions(paint).x) - 1)), 0u), 0);
     if (own.a > 0.0) { base = own.rgb; }
   } else {
-    let hue = fract(f32(face) * 0.61803398875);
-    base = 0.62 + 0.26 * cos(6.2831853 * (hue + vec3f(0.0, 0.33, 0.67)));
+    base = face_colour(face);
     // a feature and all made inside it: their ids run from chosen.x to chosen.y
-    if ((u.chosen.x > 0 && (feat < u.chosen.x || feat > u.chosen.y)) || (u.chosen.z >= 0 && face != u.chosen.z)) { base = vec3f(0.58); }
+    if ((u.chosen.x > 0 && (feat < u.chosen.x || feat > u.chosen.y)) || (u.chosen.z >= 0 && face != u.chosen.z)) { base = quiet; }
   }
   return shaded(h, normal, rd, base);
 }
@@ -685,8 +698,7 @@ fn shaded(h: vec3f, normal: vec3f, rd: vec3f, colour: vec3f) -> Seen {
   seen.depth = deep(h);
   var n = normal; var base = colour;
   if (dot(n, rd) > 0.0) { n = -n; base *= 0.72; }
-  let light = 0.38 + 0.62 * max(dot(n, normalize(-rd + 0.45 * u.up.xyz - 0.3 * u.right.xyz)), 0.0);
-  seen.colour = vec4f(base * light, 1.0);
+  seen.colour = vec4f(lit(n, rd, base), 1.0);
   return seen;
 }
 // The stretch of a ray that the cut leaves of tn..tf (x to y), and whether the ray comes
@@ -703,7 +715,7 @@ fn kept(ro: vec3f, rd: vec3f, tn: f32, tf: f32) -> vec3f {
 // The solid where it is cut, at h, for the pixel at px: hatched, in its part's colour
 // where the parts' colours are shown, grey otherwise.
 fn sliced(h: vec3f, feat: i32, px: vec2f) -> Seen {
-  var base = vec3f(0.56);
+  var base = quiet;
   if (u.chosen.w == 0) {
     let own = textureLoad(paint, vec2u(u32(clamp(feat, 0, i32(textureDimensions(paint).x) - 1)), 0u), 0);
     if (own.a > 0.0) { base = 0.9 * own.rgb; }
@@ -808,7 +820,7 @@ fn reached(at: vec4f) -> Reached {
   if (!r.hit) { return Seen(vec4f(u.back.xyz, 1.0), 1.0); }
   let own = textureLoad(tinted, vec2u(at.xy), 0).rgb;
   // the solid cut open, with faces shown, is grey whatever it is of
-  if (r.cut && u.chosen.w != 0) { return hatched(r.at, vec3f(0.56), at.xy); }
+  if (r.cut && u.chosen.w != 0) { return hatched(r.at, quiet, at.xy); }
   if (r.cut) { return hatched(r.at, 0.9 * own, at.xy); }
   return shaded(r.at, r.normal, r.rd, own);
 }
@@ -973,8 +985,7 @@ fn lit_part(in: Placed) -> vec4f {
   let rd = normalize(in.world - u.eye.xyz);
   var n = normalize(in.normal);
   if (dot(n, rd) > 0.0) { n = -n; }
-  let light = 0.38 + 0.62 * max(dot(n, normalize(-rd + 0.45 * u.up.xyz - 0.3 * u.right.xyz)), 0.0);
-  return vec4f(in.colour.rgb * light, 1.0);
+  return vec4f(lit(n, rd, in.colour.rgb), 1.0);
 }
 // a body drawn as a mesh
 @fragment fn asset_fragment(in: Placed) -> @location(0) vec4f {
@@ -1256,7 +1267,7 @@ function sized() {
 // A model as the page holds it: what each way of drawing needs of it, made when that
 // way is first asked for.
 const held = (s, name) => ({ name, view: `&solo=${s.solo}&hide=${s.hidden.join(',')}`, off: new Uint32Array(32), source: s.shader, large: s.shader.length > heavy, gates: s.gates, colours: s.features.filter(f => f.colour), compiled: null, regions: null, assets: [], boards: [],
-                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, frame: b.frame ?? upright, colour: b.colour ?? [0.7, 0.7, 0.7] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
+                            bodies: s.bodies.map(b => ({ mesh: b.mesh, regions: b.regions, frame: b.frame ?? upright, colour: b.colour ?? [0.76, 0.73, 0.68] })), tints: null, unmeshed: [], bodily: null, tinting: null, uncut: [] })
 // A model's one shader is long to compile where it is long: a second or two for each
 // million characters, on one core. One longer than this is not compiled for marching
 // at all, while the model has regions: its first picture is by them (readied).
@@ -1769,7 +1780,6 @@ function draw() {
     // openings and the silkscreen, is drawn on it after.
     const from = placed().eye, front = b => dot(sub(from, b.o), b.z) > 0
     const seen = b => (front(b) ? 0 : b.layers - 1)
-    if (layeredFor !== model.boards) { layeredFor = model.boards; layering(model) }
     if (show.copper) for (const b of boards) if (b.stack) {
       const only = layerShown == null ? -1 : Math.min(layerShown, b.layers - 1)
       device.queue.writeBuffer(b.look, 0, new Float32Array([board.haze, board.planes, board.shade, board.bends, only, b.layers, front(b) ? 0 : -b.thickness, board.apart, ...b.box]))
@@ -2254,15 +2264,6 @@ function status() {
 }
 
 for (const section of document.querySelectorAll('.panel')) section.querySelector('.head').onclick = e => e.currentTarget.setAttribute('aria-expanded', section.classList.toggle('open'))
-// The layers of the model's boards, to choose one from: those of its board that has the most.
-function layering(m) {
-  const pick = $('copperLayer'), names = (m?.boards ?? []).reduce((most, b) => (b.layerNames.length > most.length ? b.layerNames : most), [])
-  pick.hidden = names.length < 2
-  pick.replaceChildren(el('option', { value: '' }, 'all layers'), ...names.map((name, i) => el('option', { value: i }, name)))
-  if (layerShown != null && layerShown >= names.length) layerShown = null
-  pick.value = layerShown ?? ''
-}
-$('copperLayer').onchange = e => { layerShown = e.target.value === '' ? null : +e.target.value; changed() }
 for (const what of ['sketches', 'frames', 'assets', 'copper']) {
   const button = $('show' + what[0].toUpperCase() + what.slice(1))
   button.onclick = () => { show[what] = !show[what]; button.setAttribute('aria-pressed', show[what]); lay() }
