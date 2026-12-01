@@ -1,20 +1,36 @@
 (* A board written out for whoever makes it: a Gerber file a layer and the files of its
    holes.
 
-   Every layer that is a picture, copper, the solder mask's openings, the paste, is its
-   field's edge as loops of lines and arcs (Circuit_loops), and is written as filled
-   regions of exactly those. Nothing is drawn piece by piece: a pad, a trace and a pour
-   are all one thing by then, the copper of that side. Where copper has a hole in it,
-   and copper again in that hole (a pad in the clearing a pour leaves it), the loops
-   are painted by how deep they lie: dark, then clear over it, then dark again.
+   A layer that is a picture, copper, the solder mask's openings, the paste, the
+   silkscreen, is painted: a list of closed outlines of lines and arcs, each filled dark
+   or wiped clear over what was painted before it, in order. Every outline is a shape
+   as the board has it, to the digit: a pad, a stretch of trace, an area's edge
+   (Circuit_area). Nothing is traced or joined into one outline first. A side's copper
+   is painted so:
+
+   - each of its fills: the board, as far inside its edge as the fill keeps, where the
+     fill's own area is, less copper of other nets that is an area, grown by the fill's
+     clearance: dark. Then round each pad it relieves the ring wiped clear and the four
+     spokes dark across it; the areas kept free wiped clear; and every other piece of
+     another net, and every hole, wiped clear as wide as itself and the clearance;
+   - then every piece of copper of the side, dark: so a pad stands whole in the clearing
+     a fill leaves it.
+
+   An area with openings in it is painted as outlines with none, each opening joined to
+   what is round it by a slit (Circuit_area.slit), so painting it wipes nothing.
+
+   What is not done: a piece of a fill that reaches no copper of its net is painted like
+   the rest. To leave one out, an area is kept free there.
 
    The file of a layer says lengths in millimetres, in whole millionths of one, and
    what it is a layer of, for the maker's program to sort by. The board's outline and
    the openings in it are a thin line drawn along them. Holes are two files, those with
    copper through them and those without, each hole by its drill.
 
-   [read] takes a layer's file back into loops, so that what was written can be held
-   against the field it was written from. It reads what [layer] writes and no more. *)
+   [read] takes a layer's file back into what it paints, so that what was written can be
+   held against the design, place by place ([files]'s [inside], which says of a place
+   whether the design has the layer there, by the rule and not by the outlines). It
+   reads what [layer] writes and no more. *)
 open Circuit_copper
 module L = Circuit_loops
 
@@ -48,28 +64,32 @@ let along b ~from ?last curves =
 
 let start c = let x, y = L.at c 0. in (whole x, whole y)
 
-(* A layer that is a picture: its loops, painted by how deep each lies. *)
-let layer ~about ~what ?(polarity = "Positive") loops =
-  let b = Buffer.create 65536 in
+(* What is painted: an outline, dark or clear. *)
+type paint = { dark : bool; loop : Sketch.span list }
+
+(* A layer that is a picture: what it paints, in order. A curve that is no length in the
+   file's whole digits is left out, and an outline of fewer than two that are. *)
+let layer ~about ~what ?(polarity = "Positive") (paints : paint list) =
+  let b = Buffer.create (1 lsl 20) in
   Buffer.add_string b (head ~about ~what ~polarity);
-  let deep = List.combine (L.depths loops) loops in
-  let most = List.fold_left (fun m (d, _) -> max m d) 0 deep in
-  for d = 0 to most do
-    match List.filter_map (fun (at, loop) -> if at = d && loop <> [] then Some loop else None) deep with
-    | [] -> ()
-    | these ->
-        Buffer.add_string b (if d land 1 = 0 then "%LPD*%\n" else "%LPC*%\n");
-        Buffer.add_string b "G36*\n";
-        List.iter
-          (fun loop ->
-            let x, y = start (List.hd loop) in
-            Buffer.add_string b (Printf.sprintf "X%.0fY%.0fD02*\n" x y);
-            along b ~from:(x, y) ~last:(x, y) loop)
-          these;
-        Buffer.add_string b "G37*\n"
-  done;
+  Buffer.add_string b "%LPD*%\n";
+  let dark = ref true and kept = ref [] in
+  List.iter
+    (fun (p : paint) ->
+      let pen (x, y) = (whole x, whole y) in
+      match List.filter (fun (s : Sketch.span) -> pen s.a <> pen s.b) p.loop with
+      | first :: _ :: _ as spans ->
+          if p.dark <> !dark then (dark := p.dark; Buffer.add_string b (if p.dark then "%LPD*%\n" else "%LPC*%\n"));
+          let curves = List.map L.of_span spans in
+          let x, y = pen first.a in
+          Buffer.add_string b (Printf.sprintf "G36*\nX%.0fY%.0fD02*\n" x y);
+          along b ~from:(x, y) ~last:(x, y) curves;
+          Buffer.add_string b "G37*\n";
+          kept := curves :: !kept
+      | _ -> ())
+    paints;
   Buffer.add_string b "M02*\n";
-  Buffer.contents b
+  (Buffer.contents b, List.rev !kept)
 
 (* The board's outline and the openings in it, as a line a tenth of a millimetre wide
    along each. *)
@@ -115,15 +135,145 @@ let drilled ~plated ~layers holes =
   Buffer.add_string b "T0\nM30\n";
   Buffer.contents b
 
+(* ---- What a layer paints ---- *)
+
+module A = Circuit_area
+
+(* A shape wider all round by a length. *)
+let wider by = function
+  | Line (a, b, r) -> Line (a, b, r +. by)
+  | Arc (o, big, r, from, sweep) -> Arc (o, big, r +. by, from, sweep)
+  | Rounded (o, hw, hh, r, turn) -> Rounded (o, hw +. by, hh +. by, r +. by, turn)
+  | Any -> Any
+
+(* A piece's own edge, the inside on its left: its outline, and the openings in it the
+   other way round. *)
+let edge_of (p : piece) =
+  match p.region with
+  | Some _ -> Array.to_list (Option.value ~default:[||] p.outline)
+  | None -> (
+      match outline_of p with
+      | Some o -> Array.to_list o @ List.concat_map (fun hole -> List.rev_map A.reversed (Array.to_list hole)) p.holes
+      | None -> ( match p.shape with Line (c, _, r) -> A.circle_spans c r | _ -> []))
+
+(* A piece as outlines to paint, each without a hole, [by] wider all round: a shape its
+   numbers say from those, any other from its edge. *)
+let outlines ?(by = 0.) (p : piece) =
+  let of_edge () =
+    let a = A.of_edge (field p) (edge_of p) in
+    A.slit (fst (A.loops (if by = 0. then a else A.grow by a).edge))
+  in
+  match (p.shape, p.holes) with
+  | Any, _ | _, _ :: _ -> of_edge ()
+  | shape, [] -> (
+      match wider by shape with
+      | Line (c, d, r) when c = d -> [ A.circle_spans c r ]
+      (* a wide band of a small circle has no inner side: from its edge then *)
+      | Arc (_, big, r, _, _) when big -. r < 1e-6 -> of_edge ()
+      | grown -> ( match outline_of_shape grown with Some o -> [ Array.to_list o ] | None -> []))
+
+(* Pieces by the squares of the plane their boxes reach, [wider] all round: those near a place. *)
+let near ?(wider = 0.) (pieces : piece array) = L.gathered ~wider pieces
+
+(* Whether a place is in a piece, [by] wider all round. *)
+let holds ?(by = 0.) (p : piece) =
+  match (p.shape, p.holes, value p.shape) with
+  | _, [], Some far -> fun at -> far at < by
+  | _ -> let far = A.distance_of (edge_of p) in fun at -> far at < by
+
+(* A side's copper: what is painted, whether the design has copper at a place, and how
+   many runs of an area's edge closed into no outline (none, when all is well). *)
+let copper (b : Circuit_board.t) side =
+  let all = List.filter (fun (p : piece) -> List.mem side p.on) (Circuit_board.pieces b) in
+  let solid = List.filter (fun (p : piece) -> not p.bare) all in
+  let loose = ref 0 in
+  let closed spans = let loops, open_ = A.loops spans in loose := !loose + List.length open_; loops in
+  let whole_board = List.fold_left (fun a cut -> A.sub a (A.of_sketch cut)) (A.of_sketch b.outline) b.cut in
+  let board_edge = List.concat_map Array.to_list (b.outline :: b.cut) in
+  let from_edge = A.distance_of board_edge in
+  let areas = List.filter (fun (p : piece) -> p.region <> None) solid in
+  let net_of (p : piece) = if p.bare then None else Some p.net in
+  let keeps = List.filter_map (fun (_, sides, (a : Circuit_board.placed)) -> if List.mem side sides then Some a else None) b.keeps in
+  let fills = List.filter (fun (f : Circuit_board.fill) -> f.side = side) b.pours in
+  let overlap ((ax, ay), (bx, by)) ((cx, cy), (dx, dy)) = ax <= dx && cx <= bx && ay <= dy && cy <= by in
+  (* a fill's part of the picture, and its rule *)
+  let filled (f : Circuit_board.fill) =
+    let clearance = Option.value ~default:b.clearance f.clearance in
+    let other (p : piece) = net_of p <> Some f.net in
+    let base = A.grow (-.f.margin) whole_board in
+    let base = match f.within with Some a -> A.inter base (A.of_edge a.field a.spans) | None -> base in
+    let box = A.box_in base in
+    let reach ((lx, ly), (hx, hy)) by = ((lx -. by, ly -. by), (hx +. by, hy +. by)) in
+    (* less copper of other nets that is an area, and the areas kept free that are more than one outline *)
+    let base = List.fold_left (fun base (p : piece) -> if other p && overlap box (reach (p.lo, p.hi) clearance) then A.sub base (A.grow clearance (A.of_edge (field p) (edge_of p))) else base) base areas in
+    let plain, holed = List.partition (fun (a : Circuit_board.placed) -> match A.loops a.spans with [ _ ], [] -> true | _ -> false) (List.filter (fun (a : Circuit_board.placed) -> overlap box (a.lo, a.hi)) keeps) in
+    let base = List.fold_left (fun base (a : Circuit_board.placed) -> A.sub base (A.of_edge a.field a.spans)) base holed in
+    let dark loop = { dark = true; loop } and clear loop = { dark = false; loop } in
+    let relieved = match f.relief with Some (gap, spoke) -> List.map (fun (pad, spokes) -> (pad, spokes, gap)) (Circuit_board.relieved b f.net (gap, spoke)) | None -> [] in
+    let relieved = List.filter (fun ((pad : piece), _, _) -> List.mem side pad.on) relieved in
+    let shaped = List.filter (fun (p : piece) -> p.region = None && other p && overlap box (reach (p.lo, p.hi) clearance)) all in
+    let paints =
+      List.map dark (A.slit (closed base.edge))
+      @ List.concat_map
+          (fun ((pad : piece), spokes, gap) ->
+            List.map clear (outlines ~by:gap pad)
+            @ List.concat_map
+                (fun (s : piece) ->
+                  (* a spoke is copper only where the fill is: one wholly in it is painted as it is *)
+                  let within = match s.shape with Line (a, c, r) -> List.for_all (fun at -> base.value at < -.r) [ a; c; (0.5 *. (fst a +. fst c), 0.5 *. (snd a +. snd c)) ] | _ -> false in
+                  if within then List.map dark (outlines s)
+                  else match outline_of s with Some o -> List.map dark (A.slit (closed (A.inter (A.of_sketch o) base).edge)) | None -> [])
+                spokes)
+          relieved
+      @ List.concat_map (fun (a : Circuit_board.placed) -> List.map clear (closed a.spans)) plain
+      @ List.concat_map (fun (p : piece) -> List.map clear (outlines ~by:clearance p)) shaped
+    in
+    (* the rule, of a place: whether the fill is there *)
+    let own = Option.map (fun (a : Circuit_board.placed) -> A.inside_of a.spans) f.within in
+    let free = List.map (fun (a : Circuit_board.placed) -> (a.lo, a.hi, A.inside_of a.spans)) keeps in
+    let pieces = Array.of_list all in
+    let gap = match f.relief with Some (g, _) -> g | None -> 0. in
+    let about = near ~wider:(Float.max clearance gap +. 1e-3) pieces in
+    let far = Array.map (fun (p : piece) -> lazy (match (p.holes, value p.shape) with [], Some v -> v | _ -> A.distance_of (edge_of p))) pieces in
+    let spokes = Hashtbl.create 16 in
+    List.iter (fun ((pad : piece), s, _) -> Hashtbl.replace spokes pad.what (List.filter_map (fun (s : piece) -> value s.shape) s)) relieved;
+    let rule ((x, y) as at) =
+      from_edge at <= -.f.margin
+      && (match own with Some inside -> inside at | None -> true)
+      && (not (List.exists (fun (((lx, ly), (hx, hy), inside) : _ * _ * _) -> x >= lx && x <= hx && y >= ly && y <= hy && inside at) free))
+      && List.for_all
+           (fun i ->
+             let d = Lazy.force far.(i) at in
+             if other pieces.(i) then d >= clearance
+             else match Hashtbl.find_opt spokes pieces.(i).what with Some across when d > 0. && d < gap -> List.exists (fun v -> v at < 0.) across | _ -> true)
+           (about at)
+    in
+    (paints, rule)
+  in
+  (* the largest first: a small one inside the room a large one leaves is painted after it *)
+  let size (f : Circuit_board.fill) = match f.within with Some a -> (fst a.hi -. fst a.lo) *. (snd a.hi -. snd a.lo) | None -> infinity in
+  let made = List.map filled (List.stable_sort (fun f g -> compare (size g) (size f)) fills) in
+  let paints = List.concat_map fst made @ List.concat_map (fun (p : piece) -> List.map (fun loop -> { dark = true; loop }) (outlines p)) solid in
+  let pieces = Array.of_list solid in
+  let about = near pieces and has = Array.map (fun p -> lazy (holds p)) pieces in
+  let inside at = List.exists (fun i -> Lazy.force has.(i) at) (about at) || List.exists (fun (_, rule) -> rule at) made in
+  (paints, inside, !loose)
+
+(* Some pieces together, each [by] wider all round: what is painted, and whether a place is in any. *)
+let together ?(by = 0.) (pieces : piece list) =
+  let all = Array.of_list pieces in
+  let about = near ~wider:(by +. 1e-3) all and has = Array.map (fun p -> lazy (holds ~by p)) all in
+  (List.concat_map (fun p -> List.map (fun loop -> { dark = true; loop }) (outlines ~by p)) pieces, fun at -> List.exists (fun i -> Lazy.force has.(i) at) (about at))
+
 (* ---- A board's files ---- *)
 
 type written = {
   name : string;  (** the file's name *)
   text : string;
   holds : string;  (** what it is, in a few words *)
-  loops : L.curve list list;  (** a picture's loops, none for the others *)
-  inside : ((float * float) -> bool) option;  (** the field a picture was written from *)
-  loose : int;  (** runs of its edge that did not close: none, when all is well *)
+  loops : L.curve list list;  (** the outlines a picture paints, in order; none for the others *)
+  inside : ((float * float) -> bool) option;  (** whether the design has a picture's layer at a place *)
+  loose : int;  (** runs of an area's edge that closed into no outline: none, when all is well *)
 }
 
 (* The solder mask is open round every pad by the board's own measure ([mask]: another),
@@ -134,30 +284,31 @@ let files ?mask (b : Circuit_board.t) =
   let mask = Option.value ~default:b.mask mask in
   let n = List.length b.layers in
   let stem = String.map (function ('a' .. 'z' | 'A' .. 'Z' | '0' .. '9' | '-') as c -> c | _ -> '_') b.name in
-  let picture ending what ?polarity holds inside (found : L.found) =
-    { name = stem ^ ending; text = layer ~about:(b.name ^ ", " ^ holds) ~what ?polarity found.loops; holds; loops = found.loops; inside = Some inside; loose = found.loose }
+  let picture ending what ?polarity holds (paints, inside, loose) =
+    let text, loops = layer ~about:(b.name ^ ", " ^ holds) ~what ?polarity paints in
+    { name = stem ^ ending; text; holds; loops; inside = Some inside; loose }
   in
   let copper =
     List.mapi
       (fun i side ->
         let ending, where = if i = 0 then (".GTL", "Top") else if i = n - 1 then (".GBL", "Bot") else (Printf.sprintf ".G%d" i, "Inr") in
-        let _, _, inside, found, _ = L.copper b side in
-        picture ending (Printf.sprintf "Copper,L%d,%s" (i + 1) where) (Printf.sprintf "the copper of the %s" (Circuit_copper.said side)) inside found)
+        picture ending (Printf.sprintf "Copper,L%d,%s" (i + 1) where) (Printf.sprintf "the copper of the %s" (Circuit_copper.said side)) (timed (Printf.sprintf "%s: the %s painted" b.name (Circuit_copper.said side)) (fun () -> copper b side)))
       b.layers
   in
   let pads = Circuit_board.pads b in
   let outer = match b.layers with [] -> [] | [ only ] -> [ (only, "T", "Top") ] | first :: rest -> [ (first, "T", "Top"); (List.nth rest (List.length rest - 1), "B", "Bot") ] in
+  let both (p, inside) (q, also) = (p @ q, (fun at -> inside at || also at), 0) in
   let masks =
     List.concat_map
       (fun (side, letter, where) ->
         let on_side = List.filter (fun (p : piece) -> List.mem side p.on) pads in
         let drawn sheet = Circuit_board.drawings b sheet side in
-        let open_, found = L.union ~grown:mask ~also:(drawn Mask) on_side and pasted, paste = L.union ~also:(drawn Paste) (List.filter (fun (p : piece) -> p.on = [ side ] && not p.bare) on_side) in
-        [ picture (Printf.sprintf ".G%sS" letter) ("Soldermask," ^ where) ~polarity:"Negative" (Printf.sprintf "where the solder mask is open on the %s" (Circuit_copper.said side)) open_ found;
-          picture (Printf.sprintf ".G%sP" letter) ("Paste," ^ where) (Printf.sprintf "the paste on the %s" (Circuit_copper.said side)) pasted paste ]
+        [ picture (Printf.sprintf ".G%sS" letter) ("Soldermask," ^ where) ~polarity:"Negative" (Printf.sprintf "where the solder mask is open on the %s" (Circuit_copper.said side)) (both (together ~by:mask on_side) (together (drawn Mask)));
+          picture (Printf.sprintf ".G%sP" letter) ("Paste," ^ where) (Printf.sprintf "the paste on the %s" (Circuit_copper.said side))
+            (both (together (List.filter (fun (p : piece) -> p.on = [ side ] && not p.bare) on_side)) (together (drawn Paste))) ]
         @ (match drawn Silk with
            | [] -> []
-           | ink -> let inked, silk = L.union ink in [ picture (Printf.sprintf ".G%sO" letter) ("Legend," ^ where) (Printf.sprintf "the silkscreen on the %s" (Circuit_copper.said side)) inked silk ]))
+           | ink -> [ picture (Printf.sprintf ".G%sO" letter) ("Legend," ^ where) (Printf.sprintf "the silkscreen on the %s" (Circuit_copper.said side)) (both (together ink) ([], fun _ -> false)) ]))
       outer
   in
   let plated, bare = holes b in
@@ -208,7 +359,30 @@ let read text =
     (String.split_on_char '*' text);
   List.rev !painted
 
-(* Whether a place is dark in what a file paints. *)
+(* Whether a place is dark in what a file paints: by the last outline painted that has
+   it inside. Outlines are found by the squares of the picture their boxes reach. *)
 let dark_in painted =
-  let layers = List.map (fun (dark, loops) -> (dark, L.within loops)) painted in
-  fun p -> List.fold_left (fun now (dark, has) -> if has p then dark else now) false layers
+  let span = function
+    | L.Straight (a, b) -> { Sketch.name = "edge"; a; b; arc = None }
+    | L.Round ((ox, oy), r, from, sweep) -> { Sketch.name = "edge"; a = (ox +. (r *. cos from), oy +. (r *. sin from)); b = (ox +. (r *. cos (from +. sweep)), oy +. (r *. sin (from +. sweep))); arc = Some ((ox, oy), sweep > 0.) }
+  in
+  let all = Array.of_list (List.concat_map (fun (dark, loops) -> List.map (fun loop -> let spans = A.halved (List.map span loop) in (dark, A.box_of spans, lazy (A.inside_of spans))) loops) painted) in
+  if Array.length all = 0 then fun _ -> false
+  else begin
+    let lx = Array.fold_left (fun m (_, ((x, _), _), _) -> Float.min m x) infinity all and ly = Array.fold_left (fun m (_, ((_, y), _), _) -> Float.min m y) infinity all in
+    let hx = Array.fold_left (fun m (_, (_, (x, _)), _) -> Float.max m x) neg_infinity all and hy = Array.fold_left (fun m (_, (_, (_, y)), _) -> Float.max m y) neg_infinity all in
+    let k = 256 in
+    let wx = Float.max 1e-9 (hx -. lx) /. float_of_int k and wy = Float.max 1e-9 (hy -. ly) /. float_of_int k in
+    let at w low v = max 0 (min (k - 1) (int_of_float (Float.floor ((v -. low) /. w)))) in
+    let cells = Array.make (k * k) [] in
+    (* the last painted first in each square's list *)
+    Array.iteri (fun i (_, ((x0, y0), (x1, y1)), _) -> for a = at wx lx x0 to at wx lx x1 do for c = at wy ly y0 to at wy ly y1 do cells.((c * k) + a) <- i :: cells.((c * k) + a) done done) all;
+    fun ((x, y) as p) ->
+      if x < lx || x > hx || y < ly || y > hy then false
+      else
+        let rec last = function
+          | [] -> false
+          | i :: rest -> let dark, ((x0, y0), (x1, y1)), inside = all.(i) in if x >= x0 && x <= x1 && y >= y0 && y <= y1 && Lazy.force inside p then dark else last rest
+        in
+        last cells.((at wy ly y * k) + at wx lx x)
+  end

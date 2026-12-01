@@ -46,7 +46,9 @@ let layers_all (b : Circuit_board.t) = (1 lsl List.length b.layers) - 1
    page a board is drawn in alone (web/board.html), worked out here; the model's page works
    them out itself, a pixel at a time, and is not sent them. *)
 let data ?(grids = true) (b : Circuit_board.t) =
-  let pieces = Circuit_board.pieces b in
+  timed (b.name ^ ": its data for the page") @@ fun () ->
+  let pads = Circuit_board.pads b in
+  let pieces = pads @ b.copper @ List.rev b.added in
   let nets = List.sort_uniq compare (List.filter (( <> ) "") (List.map (fun p -> p.net) pieces)) in
   let index = Hashtbl.create 64 in
   List.iteri (fun i n -> Hashtbl.replace index n i) nets;
@@ -64,7 +66,7 @@ let data ?(grids = true) (b : Circuit_board.t) =
   in
   (* a pad is bare of the mask; a trace and a via are under it *)
   let bare_at = Hashtbl.create 1024 in
-  List.iter (fun (p : piece) -> if not p.bare then Hashtbl.replace bare_at (p.what, p.lo, p.hi) ()) (Circuit_board.pads b);
+  List.iter (fun (p : piece) -> if not p.bare then Hashtbl.replace bare_at (p.what, p.lo, p.hi) ()) pads;
   let drawn (p : piece) =
     numbers p ~what:(if Hashtbl.mem bare_at (p.what, p.lo, p.hi) then 10. else 0.) ~layer:(match p.on with [ s ] -> float_of_int (layer s) | _ -> -1.) ~colour:(colour p.net)
       ~net:(match Hashtbl.find_opt index p.net with Some i -> float_of_int i | None -> -1.)
@@ -120,90 +122,140 @@ let data ?(grids = true) (b : Circuit_board.t) =
      has one, and out of the areas kept free on its layer; as far from copper of other nets
      as its clearance, and from holes; and outside the ring round each pad of its net it
      relieves, but for the spokes. Nothing of it is worked out here but where things are: a
-     grid over the board whose every cell lists the pieces of copper and the edges of areas
-     near it, and for each area that reaches it whether the cell's middle is inside. A place
-     is inside an area where the middle of its cell is and the line from there to it
-     crosses the area's edge an even number of times. Islands are not told apart. *)
+     grid over the board whose every cell lists, for a layer, the areas that reach it and
+     whether the cell's middle is inside each, then the edges of those areas near it, then
+     the pieces of copper near it. A place is inside an area where the middle of its cell
+     is and the line from there to it crosses the area's edge an even number of times
+     (an area's edge is exact: Circuit_area). Islands are not told apart.
+
+     Every layer has its lists. The page draws the front's seen from in front and the back's
+     from behind, and a layer inside the board when it is asked to show that one. *)
   let pieces_drawn = Array.of_list (ordered @ holes) in
   let relieved_pins = Hashtbl.create 64 in
   List.iter (fun (f : Circuit_board.fill) -> match f.relief with Some r -> List.iter (fun ((pad : piece), _) -> Hashtbl.replace relieved_pins pad.what ()) (Circuit_board.relieved b f.net r) | None -> ()) b.pours;
-  (* the areas: the board itself, then each fill's own, then those kept free *)
+  (* the areas: the board itself, then each fill's own, then those kept free, then each area of copper; each
+     with what it is (0 the board, 1 a fill's own, 2 kept free, 3 copper), the layers it is of, its net (copper's;
+     none: -1), its edge and its box *)
   let board_spans = List.concat_map Array.to_list (b.outline :: b.cut) in
-  let regions = List.filter (fun (p : piece) -> p.region <> None) (Circuit_board.pieces b) in
-  let pour_areas = List.filter_map (fun (f : Circuit_board.fill) -> Option.map (fun (a : Circuit_board.placed) -> (1, 0, a.spans, Circuit_copper.reader a.field, Some (a.lo, a.hi))) f.within) b.pours in
+  let regions = List.filter (fun (p : piece) -> p.region <> None) pieces in
+  let bit side = 1 lsl layer side in
+  let net_index net = match Hashtbl.find_opt index net with Some i -> i | None -> -1 in
+  let pour_areas = List.filter_map (fun (f : Circuit_board.fill) -> Option.map (fun (a : Circuit_board.placed) -> (1, bit f.side, -1, a.spans, Some (a.lo, a.hi))) f.within) b.pours in
   let areas =
-    (0, layers_all b, board_spans, (fun p -> -.Circuit_board.inside b p), None)
+    (0, layers_all b, -1, board_spans, None)
     :: pour_areas
-    @ List.map (fun (_, sides, (a : Circuit_board.placed)) -> (2, List.fold_left (fun m s -> m lor (1 lsl layer s)) 0 sides, a.spans, Circuit_copper.reader a.field, Some (a.lo, a.hi))) b.keeps
-    (* copper of an area of its own, an electrode: an area too, drawn as a fill that is that area alone *)
-    @ List.map (fun (p : piece) -> (1, 0, Array.to_list (Option.value ~default:[||] p.outline), Circuit_copper.quick p, Some (p.lo, p.hi))) regions
+    @ List.map (fun (_, sides, (a : Circuit_board.placed)) -> (2, List.fold_left (fun m s -> m lor bit s) 0 sides, -1, a.spans, Some (a.lo, a.hi))) b.keeps
+    (* copper of an area of its own, an electrode: an area too, drawn as a fill that is that area alone; and a
+       fill of another net keeps as clear of it as of any copper *)
+    @ List.map (fun (p : piece) -> (3, List.fold_left (fun m s -> m lor bit s) 0 p.on, net_index p.net, Array.to_list (Option.value ~default:[||] p.outline), Some (p.lo, p.hi))) regions
   in
   let first_region = 1 + List.length pour_areas + List.length b.keeps in
   let areas = Array.of_list areas in
   let fill_data =
     if b.pours = [] && regions = [] then []
     else begin
-      let points = List.concat_map Sketch.points (Array.to_list b.outline) in
-      let lx = List.fold_left (fun m (x, _) -> Float.min m x) infinity points -. 1. and hx = List.fold_left (fun m (x, _) -> Float.max m x) neg_infinity points +. 1. in
-      let ly = List.fold_left (fun m (_, y) -> Float.min m y) infinity points -. 1. and hy = List.fold_left (fun m (_, y) -> Float.max m y) neg_infinity points +. 1. in
+      let (lx, ly), (hx, hy) = Circuit_board.box b in
       let cell = Float.max 0.5 (sqrt ((hx -. lx) *. (hy -. ly) /. 250000.)) in
       let nx = int_of_float (Float.ceil ((hx -. lx) /. cell)) and ny = int_of_float (Float.ceil ((hy -. ly) /. cell)) in
-      let lists = Array.make (nx * ny) [] in
-      let reach = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m (Option.value ~default:b.clearance f.clearance +. match f.relief with Some (g, s) -> g +. s | None -> 0.)) 0. b.pours in
+      (* every layer has the grid's cells after those of the one before *)
+      let seen = List.init (List.length b.layers) Fun.id in
+      let cells_of = nx * ny in
+      let lists = Array.make (cells_of * List.length seen) [] in
+      (* how far from a piece a fill may be told by it: its clearance, and round a pad it relieves, the ring's gap *)
+      let reach = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m (Option.value ~default:b.clearance f.clearance)) 0. b.pours in
+      let ring = List.fold_left (fun m (f : Circuit_board.fill) -> match f.relief with Some (g, _) -> Float.max m g | None -> m) reach b.pours in
       let margin = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m f.margin) 0. b.pours in
+      let across = 0.5 *. cell *. sqrt 2. in
+      let middle c = (lx +. ((float_of_int (c mod nx) +. 0.5) *. cell), ly +. ((float_of_int (c / nx) +. 0.5) *. cell)) in
       let cells (x0, y0) (x1, y1) k =
         let i0 = max 0 (int_of_float (Float.floor ((x0 -. lx) /. cell))) and i1 = min (nx - 1) (int_of_float (Float.floor ((x1 -. lx) /. cell))) in
         let j0 = max 0 (int_of_float (Float.floor ((y0 -. ly) /. cell))) and j1 = min (ny - 1) (int_of_float (Float.floor ((y1 -. ly) /. cell))) in
         for j = j0 to j1 do for i = i0 to i1 do k ((j * nx) + i) done done
       in
-      (* a piece: the cells within its box and as far again as a fill may keep from it *)
-      Array.iteri (fun i (p : piece) -> let (x0, y0), (x1, y1) = (p.lo, p.hi) in cells (x0 -. reach, y0 -. reach) (x1 +. reach, y1 +. reach) (fun c -> lists.(c) <- i :: lists.(c))) pieces_drawn;
       (* an edge of an area: eight numbers, a line's two ends or an arc's middle, radius, start and sweep *)
       let spans = ref [] and count = ref 0 in
-      Array.iteri
-        (fun a (_, _, edge, _, _) ->
-          List.iter
-            (fun (s : Sketch.span) ->
-              let nums, box =
-                match s.arc with
-                | None -> ([ 0.; float_of_int a; fst s.a; snd s.a; fst s.b; snd s.b; 0.; 0. ], ((Float.min (fst s.a) (fst s.b), Float.min (snd s.a) (snd s.b)), (Float.max (fst s.a) (fst s.b), Float.max (snd s.a) (snd s.b))))
-                | Some ((cx, cy), ccw) ->
-                    let r = Sketch.radius s in
-                    ([ 1.; float_of_int a; cx; cy; r; Float.atan2 (snd s.a -. cy) (fst s.a -. cx); (if ccw then 1. else -1.) *. Sketch.sweep s; 0. ], ((cx -. r, cy -. r), (cx +. r, cy +. r)))
-              in
-              let room = if a = 0 then margin +. 1e-3 else 1e-3 in
-              let (x0, y0), (x1, y1) = box in
-              cells (x0 -. room, y0 -. room) (x1 +. room, y1 +. room) (fun c -> lists.(c) <- ((1 lsl 30) lor !count) :: lists.(c));
-              spans := List.rev_append nums !spans;
-              incr count)
-            edge)
-        areas;
-      (* each area that reaches a cell, and whether the cell's middle is in it *)
-      Array.iteri
-        (fun a (_, _, _, value, box) ->
-          let (x0, y0), (x1, y1) = match box with Some b -> b | None -> ((lx, ly), (hx, hy)) in
-          cells (x0, y0) (x1, y1) (fun c ->
-              let mx = lx +. ((float_of_int (c mod nx) +. 0.5) *. cell) and my = ly +. ((float_of_int (c / nx) +. 0.5) *. cell) in
-              lists.(c) <- (((if value (mx, my) < 0. then 3 else 2) lsl 30) lor a) :: lists.(c)))
-        areas;
-      let starts = Array.make ((nx * ny) + 1) 0 in
+      let numbered =
+        Array.mapi
+          (fun a (_, _, _, edge, _) ->
+            List.map
+              (fun (s : Sketch.span) ->
+                let nums =
+                  match s.arc with
+                  | None -> [ 0.; float_of_int a; fst s.a; snd s.a; fst s.b; snd s.b; 0.; 0. ]
+                  | Some ((cx, cy), ccw) -> [ 1.; float_of_int a; cx; cy; Sketch.radius s; Float.atan2 (snd s.a -. cy) (fst s.a -. cx); (if ccw then 1. else -1.) *. Sketch.sweep s; 0. ]
+                in
+                spans := List.rev_append nums !spans;
+                incr count;
+                (!count - 1, s))
+              edge)
+          areas
+      in
+      let insides = Array.map (fun (_, _, _, edge, _) -> lazy (Circuit_area.inside_of edge)) areas in
+      List.iteri
+        (fun slot l ->
+          let base = slot * cells_of in
+          let mine = Array.map (fun (kind, layers, _, _, _) -> kind = 0 || (layers lsr l) land 1 = 1) areas in
+          (* each area of the layer that reaches a cell, and whether the cell's middle is in it *)
+          Array.iteri
+            (fun a (_, _, _, _, box) ->
+              if mine.(a) then begin
+                let inside = Lazy.force insides.(a) in
+                let (x0, y0), (x1, y1) = match box with Some b -> b | None -> ((lx, ly), (hx, hy)) in
+                cells (x0, y0) (x1, y1) (fun c -> lists.(base + c) <- (((if inside (middle c) then 3 else 2) lsl 30) lor a) :: lists.(base + c))
+              end)
+            areas;
+          (* their edges, each in the cells it passes through or near: those whose middle is within the cell's reach of it *)
+          Array.iteri
+            (fun a edge ->
+              if mine.(a) then
+                List.iter
+                  (fun (n, (s : Sketch.span)) ->
+                    (* as far as a fill may be told by it: the board's edge by its margin, copper's by its clearance *)
+                    let room = (match areas.(a) with 0, _, _, _, _ -> margin | 3, _, _, _, _ -> reach | _ -> 0.) +. 1e-3 in
+                    let (x0, y0), (x1, y1) = Circuit_area.span_box s in
+                    cells (x0 -. room, y0 -. room) (x1 +. room, y1 +. room) (fun c -> if Circuit_area.far (middle c) s <= across +. room then lists.(base + c) <- ((1 lsl 30) lor n) :: lists.(base + c)))
+                  edge)
+            numbered;
+          (* the layer's pieces: the cells any place of which is as near one as a fill may be told by it *)
+          let side = List.nth b.layers l in
+          Array.iteri
+            (fun i (p : piece) ->
+              if List.mem side p.on then begin
+                let reach = if Hashtbl.mem relieved_pins p.what && List.length p.on > 1 then ring else reach in
+                let (x0, y0), (x1, y1) = (p.lo, p.hi) in
+                match Circuit_copper.value p.shape with
+                | None -> cells (x0 -. reach, y0 -. reach) (x1 +. reach, y1 +. reach) (fun c -> lists.(base + c) <- i :: lists.(base + c))
+                | Some far -> cells (x0 -. reach, y0 -. reach) (x1 +. reach, y1 +. reach) (fun c -> if far (middle c) <= across +. reach then lists.(base + c) <- i :: lists.(base + c))
+              end)
+            pieces_drawn)
+        seen;
+      let total = Array.length lists in
+      let starts = Array.make (total + 1) 0 in
       Array.iteri (fun c l -> starts.(c + 1) <- starts.(c) + List.length l) lists;
-      let items = Array.make starts.(nx * ny) 0 in
+      let items = Array.make starts.(total) 0 in
       Array.iteri (fun c l -> List.iteri (fun k v -> items.(starts.(c) + k) <- v) (List.rev l)) lists;
       let within_index = ref 0 in
       let net_number net = match Hashtbl.find_opt index net with Some i -> float_of_int i | None -> -1. in
+      (* where a layer's cells start among all, or -1 for a layer that is not seen *)
+      let base l = match List.find_index (( = ) l) seen with Some slot -> float_of_int (slot * cells_of) | None -> -1. in
       let fills =
         List.map
           (fun (f : Circuit_board.fill) ->
             let within = match f.within with Some _ -> incr within_index; !within_index | None -> -1 in
             let gap, spoke = Option.value ~default:(0., 0.) f.relief in
-            Json.Arr (List.map num ([ net_number f.net; float_of_int (layer f.side); Option.value ~default:b.clearance f.clearance; f.margin; gap; spoke; float_of_int within; 0. ] @ colour f.net @ [ 0. ])))
+            (* the box it is drawn in: its area's, or the board's *)
+            let (x0, y0), (x1, y1) = match f.within with Some a -> (a.lo, a.hi) | None -> ((lx, ly), (hx, hy)) in
+            Json.Arr (List.map num ([ net_number f.net; float_of_int (layer f.side); Option.value ~default:b.clearance f.clearance; f.margin; gap; spoke; float_of_int within; 0. ] @ colour f.net @ [ base (layer f.side); x0; y0; x1; y1 ])))
           b.pours
-        @ List.mapi (fun k (p : piece) -> Json.Arr (List.map num ([ net_number p.net; float_of_int (layer (List.hd p.on)); 0.; 0.; 0.; 0.; float_of_int (first_region + k); 1. ] @ colour p.net @ [ 0. ]))) regions
+        @ List.mapi
+            (fun k (p : piece) ->
+              let l = layer (List.hd p.on) in
+              Json.Arr (List.map num ([ net_number p.net; float_of_int l; 0.; 0.; 0.; 0.; float_of_int (first_region + k); 1. ] @ colour p.net @ [ base l; fst p.lo; snd p.lo; fst p.hi; snd p.hi ])))
+            regions
       in
       [ ("fills", Json.Arr fills);
         ("grid", Json.Arr (List.map num [ lx; ly; cell; float_of_int nx; float_of_int ny ]));
-        ("areas", Json.Arr (Array.to_list (Array.map (fun (kind, layers, _, _, _) -> Json.Arr [ num (float_of_int kind); num (float_of_int layers) ]) areas)));
+        ("areas", Json.Arr (Array.to_list (Array.map (fun (kind, layers, net, _, _) -> Json.Arr [ num (float_of_int kind); num (float_of_int layers); num (float_of_int (net + 1)); num 0. ]) areas)));
         ("spans", Json.Str (floats (List.rev !spans)));
         ("starts", Json.Str (words starts)); ("items", Json.Str (words items));
         ("relieved", Json.Str (words (Array.map (fun (p : piece) -> if Hashtbl.mem relieved_pins p.what && List.length p.on > 1 then 1 else 0) pieces_drawn))) ]

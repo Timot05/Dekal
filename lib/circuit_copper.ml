@@ -60,6 +60,10 @@ let shares a b = List.exists (fun s -> List.mem s b.on) a.on
 let turned (x, y) degrees = let a = degrees *. Float.pi /. 180. in ((x *. cos a) -. (y *. sin a), (x *. sin a) +. (y *. cos a))
 let ( ++ ) (ax, ay) (bx, by) = (ax +. bx, ay +. by)
 
+(* With MK52_TIMES set, how long each stage of a board's work took is said as it is done. *)
+let clocked = Sys.getenv_opt "MK52_TIMES" <> None
+let timed what work = if not clocked then work () else (let t = Sys.time () in let made = work () in Printf.eprintf "  %-44s %6.3f s\n%!" what (Sys.time () -. t); made)
+
 (* ---- Shapes ---- *)
 
 (* A shape's field is made in the board's own plane, whatever frame or feature the
@@ -72,23 +76,19 @@ let flat build =
   G.current := 0;
   Fun.protect ~finally:(fun () -> G.coords := coords; G.ambient := ambient; G.current := current) build
 
+(* A shape that its numbers say whole (a line with a width, an arc with one, a rectangle)
+   keeps no outline: it is drawn from the numbers when it is asked for ([outline_of]). A
+   board has tens of thousands, and most are never asked. *)
 let disc (cx, cy) r = { outline = None; lo = (cx -. r, cy -. r); hi = (cx +. r, cy +. r); shape = Line ((cx, cy), (cx, cy), r) }
 
-(* What is within r of the line from a to b: the outline round it. *)
+(* What is within r of the line from a to b. *)
 let stadium (ax, ay) (bx, by) r =
   let dx = bx -. ax and dy = by -. ay in
-  let l = sqrt ((dx *. dx) +. (dy *. dy)) in
-  if l < 1e-9 then disc (ax, ay) r
-  else
-    (* to the left of the way from a to b, r long *)
-    let nx = -.dy /. l *. r and ny = dx /. l *. r in
-    let p1 = (ax -. nx, ay -. ny) and p2 = (bx -. nx, by -. ny) and p3 = (bx +. nx, by +. ny) and p4 = (ax +. nx, ay +. ny) in
-    let outline = S.(start p1 |> line "right" p2 |> arc "far end" ~centre:(bx, by) p3 |> line "left" p4 |> arc "near end" ~centre:(ax, ay) p1 |> close) in
-    { outline = Some outline; lo = (Float.min ax bx -. r, Float.min ay by -. r); hi = (Float.max ax bx +. r, Float.max ay by +. r); shape = Line ((ax, ay), (bx, by), r) }
+  if sqrt ((dx *. dx) +. (dy *. dy)) < 1e-9 then disc (ax, ay) r
+  else { outline = None; lo = (Float.min ax bx -. r, Float.min ay by -. r); hi = (Float.max ax bx +. r, Float.max ay by +. r); shape = Line ((ax, ay), (bx, by), r) }
 
-(* What is within r of the arc from a through m to b: the outline round it, two arcs
-   about the arc's centre and a half circle at either end. Its box is that of points
-   along it, not of the whole circle. *)
+(* What is within r of the arc from a through m to b. Its box is that of points along it,
+   not of the whole circle. *)
 let band (ax, ay) (mx, my) (bx, by) r =
   let d = 2. *. ((ax *. (my -. by)) +. (mx *. (by -. ay)) +. (bx *. (ay -. my))) in
   if Float.abs d < 1e-9 then stadium (ax, ay) (bx, by) r
@@ -100,15 +100,10 @@ let band (ax, ay) (mx, my) (bx, by) r =
     else
       (* counter-clockwise from a to b: the other way round, a and b change places *)
       let (ax, ay), (bx, by) = if ((mx -. ax) *. (by -. my)) -. ((my -. ay) *. (bx -. mx)) > 0. then ((ax, ay), (bx, by)) else ((bx, by), (ax, ay)) in
-      let at (px, py) k = (cx +. ((px -. cx) *. k), cy +. ((py -. cy) *. k)) in
-      let out p = at p ((big +. r) /. big) and inn p = at p ((big -. r) /. big) in
-      let outline =
-        S.(start (out (ax, ay)) |> arc "outer" ~centre:(cx, cy) (out (bx, by)) |> arc "far end" ~centre:(bx, by) (inn (bx, by)) |> arc ~cw:true "inner" ~centre:(cx, cy) (inn (ax, ay)) |> arc "near end" ~centre:(ax, ay) (out (ax, ay)) |> close)
-      in
       let from = Float.atan2 (ay -. cy) (ax -. cx) and upto = Float.atan2 (by -. cy) (bx -. cx) in
       let sweep = let t = upto -. from in if t <= 0. then t +. (2. *. Float.pi) else t in
       let along = List.init 33 (fun i -> let t = from +. (sweep *. float_of_int i /. 32.) in (cx +. (big *. cos t), cy +. (big *. sin t))) in
-      { outline = Some outline;
+      { outline = None;
         lo = (List.fold_left (fun m p -> Float.min m (fst p)) infinity along -. r, List.fold_left (fun m p -> Float.min m (snd p)) infinity along -. r);
         hi = (List.fold_left (fun m p -> Float.max m (fst p)) neg_infinity along +. r, List.fold_left (fun m p -> Float.max m (snd p)) neg_infinity along +. r);
         shape = Arc ((cx, cy), big, r, from, sweep) }
@@ -120,26 +115,45 @@ let rounded (cx, cy) w h r turn =
   let r = Float.max 0. (Float.min r (Float.min hw hh)) in
   let at p = turned p turn ++ (cx, cy) in
   let reach = sqrt ((hw *. hw) +. (hh *. hh)) in
-  let made outline = { outline = Some outline; lo = (cx -. reach, cy -. reach); hi = (cx +. reach, cy +. reach); shape = Rounded ((cx, cy), hw, hh, r, turn) } in
   if r >= Float.min hw hh -. 1e-9 then
     (* an oval: a line with a width *)
     if hw >= hh then stadium (at (-.(hw -. r), 0.)) (at (hw -. r, 0.)) r else stadium (at (0., -.(hh -. r))) (at (0., hh -. r)) r
-  else if r <= 1e-9 then made (S.polygon [ at (-.hw, -.hh); at (hw, -.hh); at (hw, hh); at (-.hw, hh) ])
-  else
-    let outline =
-      S.(
-        start (at (-.hw +. r, -.hh))
-        |> line "bottom" (at (hw -. r, -.hh))
-        |> arc "corner 1" ~centre:(at (hw -. r, -.hh +. r)) (at (hw, -.hh +. r))
-        |> line "right" (at (hw, hh -. r))
-        |> arc "corner 2" ~centre:(at (hw -. r, hh -. r)) (at (hw -. r, hh))
-        |> line "top" (at (-.hw +. r, hh))
-        |> arc "corner 3" ~centre:(at (-.hw +. r, hh -. r)) (at (-.hw, hh -. r))
-        |> line "left" (at (-.hw, -.hh +. r))
-        |> arc "corner 4" ~centre:(at (-.hw +. r, -.hh +. r)) (at (-.hw +. r, -.hh))
-        |> close)
-    in
-    made outline
+  else { outline = None; lo = (cx -. reach, cy -. reach); hi = (cx +. reach, cy +. reach); shape = Rounded ((cx, cy), hw, hh, r, turn) }
+
+(* The outline of a shape that its numbers say: none for a circle, which is no outline of
+   lines and arcs with corners, and none for a shape of an outline of its own. *)
+let outline_of_shape = function
+  | Line ((ax, ay), (bx, by), r) ->
+      let dx = bx -. ax and dy = by -. ay in
+      let l = sqrt ((dx *. dx) +. (dy *. dy)) in
+      if l < 1e-9 then None
+      else
+        (* to the left of the way from a to b, r long *)
+        let nx = -.dy /. l *. r and ny = dx /. l *. r in
+        let p1 = (ax -. nx, ay -. ny) and p2 = (bx -. nx, by -. ny) and p3 = (bx +. nx, by +. ny) and p4 = (ax +. nx, ay +. ny) in
+        Some S.(start p1 |> line "right" p2 |> arc "far end" ~centre:(bx, by) p3 |> line "left" p4 |> arc "near end" ~centre:(ax, ay) p1 |> closed)
+  | Arc ((cx, cy), big, r, from, sweep) ->
+      let a = (cx +. (big *. cos from), cy +. (big *. sin from)) and b = (cx +. (big *. cos (from +. sweep)), cy +. (big *. sin (from +. sweep))) in
+      let at (px, py) k = (cx +. ((px -. cx) *. k), cy +. ((py -. cy) *. k)) in
+      let out p = at p ((big +. r) /. big) and inn p = at p ((big -. r) /. big) in
+      Some S.(start (out a) |> arc "outer" ~centre:(cx, cy) (out b) |> arc "far end" ~centre:b (inn b) |> arc ~cw:true "inner" ~centre:(cx, cy) (inn a) |> arc "near end" ~centre:a (out a) |> closed)
+  | Rounded ((cx, cy), hw, hh, r, turn) ->
+      let at p = turned p turn ++ (cx, cy) in
+      if r <= 1e-9 then Some (S.polygon [ at (-.hw, -.hh); at (hw, -.hh); at (hw, hh); at (-.hw, hh) ])
+      else
+        Some
+          S.(
+            start (at (-.hw +. r, -.hh))
+            |> line "bottom" (at (hw -. r, -.hh))
+            |> arc "corner 1" ~centre:(at (hw -. r, -.hh +. r)) (at (hw, -.hh +. r))
+            |> line "right" (at (hw, hh -. r))
+            |> arc "corner 2" ~centre:(at (hw -. r, hh -. r)) (at (hw -. r, hh))
+            |> line "top" (at (-.hw +. r, hh))
+            |> arc "corner 3" ~centre:(at (-.hw +. r, hh -. r)) (at (-.hw, hh -. r))
+            |> line "left" (at (-.hw, -.hh +. r))
+            |> arc "corner 4" ~centre:(at (-.hw +. r, -.hh +. r)) (at (-.hw +. r, -.hh))
+            |> closed)
+  | Any -> None
 
 (* Any closed outline, as it is drawn: an electrode, a pad of a shape of its own. *)
 let drawn (outline : S.t) =
@@ -162,8 +176,11 @@ let field_of ?(holes = []) outline shape =
       | None, Line ((cx, cy), _, r) -> Solid.cylinder "round" (cx, cy) r
       | None, _ -> invalid_arg "a shape with no outline that is no circle")
 
-let field (p : piece) = match p.region with Some g -> g | None -> field_of ~holes:p.holes p.outline p.shape
-let form_field (f : form) = field_of f.outline f.shape
+(* A piece's outline: as it was drawn, or from the numbers that say its shape. *)
+let outline_of (p : piece) = match p.outline with Some o -> Some o | None -> outline_of_shape p.shape
+let form_outline (f : form) = match f.outline with Some o -> Some o | None -> outline_of_shape f.shape
+let field (p : piece) = match p.region with Some g -> g | None -> field_of ~holes:p.holes (outline_of p) p.shape
+let form_field (f : form) = field_of (form_outline f) f.shape
 
 (* A trace: a line through points, [width] wide, a piece for each stretch. They lie
    over each other where they join, which is what joins them. *)

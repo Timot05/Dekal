@@ -508,8 +508,9 @@ let boards () =
   let front = List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ".GTL") files in
   let dark = C.Gerber.dark_in (C.Gerber.read front.text) in
   check "a board: the front's file has the copper's openings clear, and the via in one dark"
-    (front.loose = 0 && dark (2.25, 2.25) && not (dark (2.5, 2.5)) && not (dark (5.1, 5.)) && dark (5., 5.) && not (dark (1., 1.)) && List.length front.loops = 146)
-    (Printf.sprintf "%d loops, %d runs open" (List.length front.loops) front.loose);
+    (* the copper with its 144 openings is one outline, each opening joined to it by a slit; the via is the other *)
+    (front.loose = 0 && dark (2.25, 2.25) && not (dark (2.5, 2.5)) && not (dark (5.1, 5.)) && dark (5., 5.) && not (dark (1., 1.)) && List.length front.loops = 2)
+    (Printf.sprintf "%d outlines, %d runs open" (List.length front.loops) front.loose);
   check "a board: copper with 144 openings is checked and written in a few seconds"
     (Unix.gettimeofday () -. start < 20.)
     (Printf.sprintf "checked in %.1f s, written in %.1f s" (checked -. start) (Unix.gettimeofday () -. checked));
@@ -548,6 +549,38 @@ let boards () =
     if Float.abs d > 0.3 && (d > 0.) <> expected at then incr wrong
   done;
   check "a board: an area made of others is the one the description gives" (!wrong = 0) (Printf.sprintf "%d places of 20000 wrong" !wrong);
+  (* An area's edge is worked out from its curves, not read off its field: it must be where
+     the field changes sign all the same, and close into loops. Of an electrode; of shapes
+     grown out and in round corners of both kinds; of shapes joined; and of shapes that
+     share a stretch of edge, cut from each other and kept where they overlap. *)
+  let edge_is_fields name (a : A.t) (lx, ly, hx, hy) =
+    let inside = A.inside_of a.edge and read = C.Copper.reader a.field in
+    Random.init 47;
+    let wrong = ref 0 and unlike = ref 0 in
+    for _ = 1 to 20_000 do
+      let at = (lx +. Random.float (hx -. lx), ly +. Random.float (hy -. ly)) in
+      let v = read at in
+      if Float.abs v > 1e-3 && (v < 0.) <> inside at then incr wrong;
+      if Float.abs (v -. a.value at) > 1e-3 then incr unlike
+    done;
+    let closed, loose = A.loops a.edge in
+    check ("a board: an area's edge is where its field changes sign: " ^ name) (!wrong = 0 && !unlike = 0 && loose = [] && closed <> [])
+      (Printf.sprintf "%d places of 20000 on the wrong side, %d where its value is not the field's, %d loops, %d runs open, %d curves" !wrong !unlike (List.length closed) (List.length loose) (List.length a.edge))
+  in
+  let ell = A.polygon [ (0., 0.); (10., 0.); (10., 4.); (4., 4.); (4., 10.); (0., 10.) ] in
+  edge_is_fields "an electrode" electrode (-1., -1., 21., 13.);
+  edge_is_fields "a shape with a corner turned in, grown" (A.grow 0.7 ell) (-2., -2., 12., 12.);
+  edge_is_fields "the same moved in" (A.grow (-0.7) ell) (-2., -2., 12., 12.);
+  edge_is_fields "moved in and then grown as far is the shape" (A.grow 0.7 (A.grow (-0.7) ell)) (-2., -2., 12., 12.);
+  edge_is_fields "moved in further than it is wide" (A.grow (-1.9) (A.union ell (A.disc (2., 2.) 0.1))) (-2., -2., 12., 12.);
+  edge_is_fields "three joined" (A.union_all [ A.disc (0., 0.) 3.; A.disc (4., 0.) 3.; A.box ~turn:20. ~corner:0.5 (2., 3.) (3., 1.) ]) (-4., -4., 8., 6.);
+  edge_is_fields "one cut from another that shares two sides with it" (A.sub (A.polygon [ (0., 0.); (10., 0.); (10., 10.); (0., 10.) ]) (A.polygon [ (5., 0.); (15., 0.); (15., 10.); (5., 10.) ])) (-1., -1., 16., 11.);
+  edge_is_fields "what two share that have a side in common" (A.inter (A.polygon [ (0., 0.); (10., 0.); (10., 10.); (0., 10.) ]) (A.polygon [ (0., 0.); (6., 0.); (6., 6.); (0., 6.) ])) (-1., -1., 11., 11.);
+  edge_is_fields "two joined along a side" (A.union (A.polygon [ (0., 0.); (5., 0.); (5., 10.); (0., 10.) ]) (A.polygon [ (5., 2.); (9., 2.); (9., 8.); (5., 8.) ])) (-1., -1., 11., 11.);
+  edge_is_fields "a line with a width less half the plane, grown" (A.grow 0.3 (A.sub (A.capsule (0., 0.) (8., 3.) 1.5) (A.half (4., 0.) 70.))) (-3., -3., 11., 6.);
+  check "a board: an area's box is that of its edge, and half a plane cut down to a shape is the shape's"
+    (let (lx, ly), (hx, hy) = A.box_in electrode in Float.abs (lx -. 0.25) < 1e-6 && Float.abs (ly -. 0.25) < 1e-6 && Float.abs (hx -. 9.75) < 1e-6 && Float.abs (hy -. 8.75) < 1e-6)
+    (let (lx, ly), (hx, hy) = A.box_in electrode in Printf.sprintf "(%g, %g) to (%g, %g)" lx ly hx hy);
   let lamp = (6., 4.) in
   let mirrored = Frame.mirror (1., 0., 0.) in
   let touched =
@@ -573,6 +606,20 @@ let boards () =
   check "a board: an area written in a mirrored frame is there mirrored, and an opening is cut from it"
     (read (-2., 2.) < -0.2 && read (2., 2.) > 0. && read (-.(fst lamp +. (1. *. cos 0.3)), snd lamp +. (1. *. sin 0.3)) > 0. && read (-.(fst lamp), snd lamp) < 0.)
     (Printf.sprintf "%g at (-2, 2), %g at (2, 2), %g at the first opening, %g at the lamp" (read (-2., 2.)) (read (2., 2.)) (read (-.(fst lamp +. cos 0.3), snd lamp +. sin 0.3)) (read (-.(fst lamp), snd lamp)));
+  check "a board: an area laid mirrored with openings cut out of it: its edge is where its field changes sign, the inside on its left"
+    (let spans = Array.to_list (Option.get region.outline) in
+     let inside = A.inside_of spans in
+     Random.init 53;
+     let wrong = ref 0 in
+     for _ = 1 to 20_000 do
+       let at = (Random.float 26. -. 23., Random.float 14. -. 1.) in
+       let v = read at in
+       if Float.abs v > 1e-3 && (v < 0.) <> inside at then incr wrong
+     done;
+     let closed, loose = A.loops spans in
+     !wrong = 0 && loose = [] && List.length closed > 10
+     && List.for_all (fun (s : Sketch.span) -> let m = Sketch.along s 0.5 in let tx, ty = Sketch.tangent s m in read (fst m -. (1e-3 *. ty), snd m +. (1e-3 *. tx)) < 0.) spans)
+    "it is not";
   check "a board: an opening cuts an area of copper and not a trace"
     (List.exists (fun (p : C.Copper.piece) -> p.net = "OTHER" && p.region = None) pieces && List.length touched.clears > 10)
     (Printf.sprintf "%d openings" (List.length touched.clears));
@@ -587,6 +634,43 @@ let boards () =
     if Float.abs v > 1e-4 then (incr asked; if (v < 0.) <> dark at then incr unlike)
   done;
   check "a board: an area's edge, traced into the front's file, is its field's" (front.loose = 0 && !unlike = 0 && !asked > 19_000) (Printf.sprintf "%d of %d places unlike, %d runs open, %d loops" !unlike !asked front.loose (List.length front.loops));
+  (* An area with openings as outlines with none (Area.slit): each opening joined to what
+     is round it by a slit. They go round as much as the area is, and a place is inside
+     them where it is inside the area. *)
+  let holed = A.sub (A.union (A.disc (0., 0.) 6.) (A.box (9., 0.) (6., 2.))) (A.union_all (List.init 12 (fun k -> A.disc (-3. +. (1.5 *. float_of_int (k mod 4)), -1.5 +. (1.5 *. float_of_int (k / 4))) 0.5))) in
+  let loops, _ = A.loops holed.edge in
+  let slit = A.slit loops in
+  let within = A.inside_of (List.concat slit) and truly = A.inside_of holed.edge in
+  Random.init 59;
+  let wrong = ref 0 in
+  for _ = 1 to 20_000 do
+    let at = (Random.float 23. -. 7., Random.float 14. -. 7.) in
+    if Float.abs (holed.value at) > 1e-3 && within at <> truly at then incr wrong
+  done;
+  check "a board: an area with openings is one outline, each opening joined to it by a slit"
+    (List.length loops = 13 && List.length slit = 1 && !wrong = 0 && Float.abs (A.twice_area (List.hd slit) -. List.fold_left (fun sum l -> sum +. A.twice_area l) 0. loops) < 1e-6)
+    (Printf.sprintf "%d loops made %d outlines; %d places of 20000 wrong" (List.length loops) (List.length slit) !wrong);
+  (* A fill beside copper that is an area: the fill keeps as clear of an electrode of
+     another net as of a trace, in the electrode's opening too, and runs into an area of
+     its own net. What the back's file paints is that. *)
+  let beside =
+    C.Board.built ~clearance:0.2 "beside" (C.Board.rect 40. 30.) (fun () ->
+        C.Board.region ~net:"PAD" ~side:C.Copper.Back "the electrode" (A.sub (A.union (A.disc (12., 12.) 6.) (A.box (20., 12.) (6., 3.))) (A.disc (12., 12.) 2.));
+        C.Board.region ~net:"GND" ~side:C.Copper.Back "ground's own" (A.box ~corner:1. (32., 22.) (4., 3.));
+        C.Board.trace ~net:"SIG" ~side:C.Copper.Back ~width:0.3 [ (4., 4.); (36., 4.) ];
+        C.Board.pour ~net:"GND" ~side:C.Copper.Back ~edge:0.4 ~clearance:0.3 ~islands:true ())
+  in
+  let beside_back = List.find (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ".GBL") (C.Gerber.files beside) in
+  let painted = C.Gerber.read beside_back.text in
+  let back = C.Gerber.dark_in painted in
+  let said = [ ("the fill, clear of everything", back (30., 10.), true); ("in the electrode", back (15., 12.), true); ("0.2 outside the electrode, nearer than the fill's 0.3", back (12., 18.2), false);
+               ("0.4 outside it", back (12., 18.4), true); ("the middle of its opening", back (12., 12.), true); ("in the opening, 0.2 from its edge", back (13.8, 12.), false);
+               ("0.2 from the trace's side", back (20., 4.35), false); ("in ground's own area", back (32., 22.), true); ("just past its edge, where the fill runs into it", back (36.2, 22.), true);
+               ("0.3 from the board's edge, nearer than the fill keeps", back (0.3, 15.), false) ] in
+  let asked, unlike = C.Loops.held_against ~inside:(Option.get beside_back.inside) ~says:back ~places:20_000 (List.concat_map snd painted) in
+  check "a board: a fill keeps clear of an electrode of another net, in its opening too, and runs into an area of its own"
+    (List.for_all (fun (_, got, want) -> got = want) said && beside_back.loose = 0 && unlike = 0 && asked > 15_000)
+    (String.concat "; " (List.filter_map (fun (what, got, want) -> if got <> want then Some (Printf.sprintf "%s: %s" what (if got then "copper" else "none")) else None) said) ^ Printf.sprintf " (%d of %d places unlike the design)" unlike asked);
   (* A pour kept to an area, with a clearance of its own, out of an area kept free, with a
      relief round the plated pads of its net (a ring cleared but for four spokes), and an
      island kept though it reaches no copper. What the back's file paints is that. *)
@@ -669,7 +753,8 @@ let boards () =
   (* A board's files for its maker (Circuit.Gerber): every picture, read back from its
      file, has as many loops as were written and says what its field says at places
      thrown at random; holes with copper through them and without are told apart; and a
-     pad in the clearing a pour leaves it is painted dark, clear, dark. *)
+     side's copper is painted its fill dark, the room it leaves other nets wiped clear
+     over that, and last every piece dark, so a pad stands whole in its clearing. *)
   let files = C.Gerber.files (board "lights") in
   List.iter
     (fun (f : C.Gerber.written) ->
@@ -684,7 +769,10 @@ let boards () =
   let text ending = match List.find_opt (fun (f : C.Gerber.written) -> Filename.check_suffix f.name ending) files with Some f -> f.text | None -> "" in
   let has t part = let n = String.length part in let rec go i = i + n <= String.length t && (String.sub t i n = part || go (i + 1)) in go 0 in
   let count t part = let n = String.length part in let rec go i k = if i + n > String.length t then k else if String.sub t i n = part then go (i + n) (k + 1) else go (i + 1) k in go 0 0 in
-  check "a board's files: the front's copper is painted dark, clear over it, and dark again in the clearings" (List.map fst (C.Gerber.read (text ".GTL")) = [ true; false; true ]) (String.concat " " (List.map (fun (d, _) -> if d then "dark" else "clear") (C.Gerber.read (text ".GTL"))));
+  let order = List.map fst (C.Gerber.read (text ".GTL")) in
+  let rec last = function [] -> false | [ dark ] -> dark | _ :: rest -> last rest in
+  check "a board's files: the front's copper is painted dark, clear over it, and dark again in the clearings" (match order with true :: rest -> List.mem false rest && last order | _ -> false)
+    (Printf.sprintf "%d dark and %d clear, the first %s, the last %s" (List.length (List.filter Fun.id order)) (List.length (List.filter not order)) (match order with true :: _ -> "dark" | _ -> "clear") (if last order then "dark" else "clear"));
   check "a board's files: holes with copper through them, and the four without" (count (text "-PTH.drl") "\nX" = 15 && count (text "-NPTH.drl") "\nX" = 4 && has (text "-NPTH.drl") "T1C2.200" && has (text "-NPTH.drl") "NonPlated") (Printf.sprintf "%d and %d" (count (text "-PTH.drl") "\nX") (count (text "-NPTH.drl") "\nX"));
   check "a board's files: the outline is a line along it, its corners arcs" (has (text ".GKO") "Profile,NP" && count (text ".GKO") "G03*" >= 1 && has (text ".GKO") "X3000000Y0D02*") "it is not";
   Circuit_board.made := []

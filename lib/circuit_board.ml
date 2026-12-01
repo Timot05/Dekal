@@ -235,69 +235,26 @@ let copper ?net ?side ?(holes = []) what outline =
 
 (* ---- Copper as an area ---- *)
 
-(* A span as it lies in the board's plane. *)
-let span_in (p : plane) (s : S.span) = { s with a = p.at s.a; b = p.at s.b; arc = Option.map (fun (c, ccw) -> (p.at c, if p.mirror then not ccw else ccw)) s.arc }
+(* A span as it lies in the board's plane, the inside still on its left: seen in a mirror
+   it runs the other way. *)
+let span_in (p : plane) (s : S.span) =
+  if p.mirror then { s with a = p.at s.b; b = p.at s.a; arc = Option.map (fun (c, ccw) -> (p.at c, ccw)) s.arc } else { s with a = p.at s.a; b = p.at s.b; arc = Option.map (fun (c, ccw) -> (p.at c, ccw)) s.arc }
 
-(* What of a span is within a box: a line cut to it; an arc kept whole where its box
-   meets it, else left out. *)
-let clipped ((lx, ly), (hx, hy)) (s : S.span) =
-  match s.arc with
-  | Some (c, _) ->
-      let r = S.radius s in
-      if fst c +. r < lx || fst c -. r > hx || snd c +. r < ly || snd c -. r > hy then None else Some s
-  | None ->
-      let (ax, ay), (bx, by) = (s.a, s.b) in
-      let dx = bx -. ax and dy = by -. ay in
-      let t0 = ref 0. and t1 = ref 1. and out = ref false in
-      List.iter
-        (fun (q, d) ->
-          if Float.abs d < 1e-15 then (if q < 0. then out := true)
-          else
-            let t = q /. d in
-            if d < 0. then t0 := Float.max !t0 t else t1 := Float.min !t1 t)
-        [ (ax -. lx, -.dx); (hx -. ax, dx); (ay -. ly, -.dy); (hy -. ay, dy) ];
-      if !out || !t0 >= !t1 then None else Some { s with a = (ax +. (!t0 *. dx), ay +. (!t0 *. dy)); b = (ax +. (!t1 *. dx), ay +. (!t1 *. dy)) }
+(* The board's box, and a millimetre round it. *)
+let box b =
+  let (lx, ly), (hx, hy) = Circuit_area.box_of (Array.to_list b.outline) in
+  ((lx -. 1., ly -. 1.), (hx +. 1., hy +. 1.))
 
-(* The box an area is in, within the board's (and a millimetre round it): the cells that
-   are inside it or on its edge, the board's box cut in four again and again where the
-   field says a cell may be either. An area with nothing in the board's box is an empty
-   box at its middle. *)
-let box_of_field b field =
-  let points = List.concat_map S.points (Array.to_list b.outline) in
-  let lx = List.fold_left (fun m (x, _) -> Float.min m x) infinity points -. 1. and hx = List.fold_left (fun m (x, _) -> Float.max m x) neg_infinity points +. 1. in
-  let ly = List.fold_left (fun m (_, y) -> Float.min m y) infinity points -. 1. and hy = List.fold_left (fun m (_, y) -> Float.max m y) neg_infinity points +. 1. in
-  let p = Prog.compile field in
-  let c = Prog.ctx p and whole = Prog.whole p in
-  let value x y = Prog.value p c whole [| x; y; 0. |] in
-  let lip = Float.max 1. (field : G.t).lip and jump = (field : G.t).jump in
-  let blo = ref (infinity, infinity) and bhi = ref (neg_infinity, neg_infinity) in
-  let take x0 y0 x1 y1 = blo := (Float.min (fst !blo) x0, Float.min (snd !blo) y0); bhi := (Float.max (fst !bhi) x1, Float.max (snd !bhi) y1) in
-  let rec go x0 y0 x1 y1 depth =
-    let mx = 0.5 *. (x0 +. x1) and my = 0.5 *. (y0 +. y1) in
-    let reach = (lip *. 0.5 *. sqrt (((x1 -. x0) ** 2.) +. ((y1 -. y0) ** 2.))) +. jump in
-    let v = value mx my in
-    if v > reach then ()
-    else if v < -.reach || depth = 0 then take x0 y0 x1 y1
-    (* a cell already within the box found adds nothing to it *)
-    else if x0 >= fst !blo && y0 >= snd !blo && x1 <= fst !bhi && y1 <= snd !bhi then ()
-    else begin
-      go x0 y0 mx my (depth - 1);
-      go mx y0 x1 my (depth - 1);
-      go x0 my mx y1 (depth - 1);
-      go mx my x1 y1 (depth - 1)
-    end
-  in
-  go lx ly hx hy 10;
-  if fst !blo > fst !bhi then (let m = (0.5 *. (lx +. hx), 0.5 *. (ly +. hy)) in (m, m)) else (!blo, !bhi)
-
-(* An area put into the board's plane from the frame [f] it was written in. *)
+(* An area put into the board's plane from the frame [f] it was written in: its field, its
+   edge, and the box of its edge, no further than the board's. *)
 let place_area b f (area : Circuit_area.t) =
   let p = plane b f in
   let field = Circuit_copper.flat (fun () -> G.place f area.field) in
-  let (lx, ly), (hx, hy) = box_of_field b field in
+  let spans = List.map (span_in p) area.edge in
+  let (lx, ly), (hx, hy) = Circuit_area.box_of spans and (bx, by), (cx, cy) = box b in
   let room = 1e-3 in
-  let lo = (lx -. room, ly -. room) and hi = (hx +. room, hy +. room) in
-  (p, { field; spans = List.filter_map (fun s -> clipped (lo, hi) (span_in p s)) area.edge; lo; hi })
+  let lo = (Float.max lx bx -. room, Float.max ly by -. room) and hi = (Float.min hx cx +. room, Float.min hy cy +. room) in
+  (p, { field; spans; lo; hi })
 
 (* An area as copper (Circuit_area), of the net and on the layer in force, where the
    frame it is written in is: an electrode, a plane of a shape of its own. *)
@@ -322,7 +279,8 @@ let clear ?side ~radius at =
   let b = board () and side = Option.value ~default:!side_now side in
   made_here b (fun f -> let p = plane b f in b.clears <- (side_of b p side, p.at at, radius) :: b.clears)
 
-(* The openings cut out of the areas of copper they are in. *)
+(* The openings cut out of the areas of copper they are in: each area less the openings
+   that reach it, its edge worked out anew (Circuit_area). *)
 let cleared b =
   if b.clears <> [] then begin
     let near = Hashtbl.create 1024 and cell = 2. in
@@ -344,9 +302,9 @@ let cleared b =
               done;
               if !mine = [] then p
               else
-                let field = Circuit_copper.flat (fun () -> List.fold_left (fun f (_, at, r) -> G.subtract f (Solid.cylinder "opening" at r)) field (List.rev !mine)) in
-                let edge = Array.concat [ Option.value ~default:[||] p.outline; Array.of_list (List.concat_map (fun (_, at, r) -> Circuit_area.circle_spans at r) (List.rev !mine)) ] in
-                { p with region = Some field; outline = Some edge })
+                let whole = Circuit_area.of_edge field (Array.to_list (Option.value ~default:[||] p.outline)) in
+                let less = Circuit_area.sub whole (Circuit_area.union_all (List.rev_map (fun (_, at, r) -> Circuit_area.disc at r) !mine)) in
+                { p with region = Some less.field; outline = Some (Array.of_list less.edge) })
         b.added
   end
 
@@ -487,7 +445,8 @@ let holes b =
    relieves, each with its four spokes (a disc's along the board's axes, a rectangle's
    along its sides), as far out as the pad reaches and the gap past it. *)
 let relieved b net (gap, spoke) =
-  let net_of = nets_of b in
+  let net_of = nets_of b and by_pin = Hashtbl.create 1024 in
+  List.iter (fun (q : piece) -> Hashtbl.replace by_pin q.what q) (pads b);
   List.concat_map
     (fun (p : part) ->
       List.filter_map
@@ -495,7 +454,7 @@ let relieved b net (gap, spoke) =
           let pin = p.name ^ "." ^ d.number in
           if d.through && d.plated && d.drill > 0. && net_of pin = net then begin
             let at, turn = placed p d and w, h = d.size in
-            let pad = List.find (fun (q : piece) -> q.what = pin) (pads b) in
+            let pad = Hashtbl.find by_pin pin in
             let turn = match d.shape with Circle -> 0. | _ -> turn in
             let spokes =
               List.map
@@ -538,7 +497,7 @@ let inside b =
 let settled b =
   List.iter (fun (scope, local, make) -> List.iter (fun frame -> make (Frame.chain [ Frame.inverse b.frame; frame; local ])) (G.sits_in ~outer:b.scope scope)) (List.rev b.waiting);
   b.waiting <- [];
-  cleared b;
+  timed "  openings cut out of areas" (fun () -> cleared b);
   if List.exists (fun (p : piece) -> p.net = "" && not p.bare) b.added then begin
     (* A net goes along copper that is joined end to end on a layer: from a pad to the
        trace that starts on it, along the trace's stretches, through a via to the other
@@ -597,7 +556,7 @@ let built ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) ?(thickness = 1.6
   let net_was = !net_now and side_was = !side_now in
   net_now := "";
   side_now := Front;
-  Fun.protect ~finally:(fun () -> building := None; net_now := net_was; side_now := side_was) (fun () -> build (); settled b);
+  Fun.protect ~finally:(fun () -> building := None; net_now := net_was; side_now := side_was) (fun () -> timed (name ^ ": written") build; timed (name ^ ": settled") (fun () -> settled b));
   made := b :: List.filter (fun (o : t) -> o.name <> b.name) !made;
   b
 

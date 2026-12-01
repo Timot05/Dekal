@@ -12,7 +12,14 @@ let usage = "mk52 board <model> [a board's name] [check [all] [fields] | loops [
 let rec run name words =
   match words with
   (* for the model's own page: every board of it, as data *)
-  | [ "scene" ] -> print_endline (Json.to_string (Json.Arr (List.map (C.Page.data ~grids:false) (Project.model name).built.boards)))
+  | [ "scene" ] ->
+      (* a model that is open in the page is read as the page has it, and not built again *)
+      let boards =
+        C.Copper.timed "the model, read or built" (fun () ->
+            match Emit.read ~kernel:(Place.kernel ()) (Place.model name) with m -> m.built.boards | exception (Sys_error _ | Failure _) -> (Project.model name).built.boards)
+      in
+      let data = List.map (C.Page.data ~grids:false) boards in
+      print_endline (C.Copper.timed "written as text" (fun () -> Json.to_string (Json.Arr data)))
   | _ -> one name words
 
 and one name words =
@@ -85,11 +92,11 @@ and one name words =
       end;
       print_endline (full out)
   | [ "gerber" ] ->
-      (* the board's files for whoever makes it (lib/circuit_gerber.ml), each picture read back and held against its field *)
+      (* the board's files for whoever makes it (lib/circuit_gerber.ml), each picture read back and held against the design, place by place *)
       let began = Unix.gettimeofday () in
       let dir = Place.under "boards" (file ^ ".gerber") in
       if not (Sys.file_exists dir) then Sys.mkdir dir 0o755;
-      let files = C.Gerber.files b in
+      let files = C.Copper.timed "the files made" (fun () -> C.Gerber.files b) in
       Printf.printf "%s, for its maker: %d files in %s\n" b.name (List.length files) (full dir);
       List.iter
         (fun (f : C.Gerber.written) ->
@@ -101,8 +108,8 @@ and one name words =
                 let painted = C.Gerber.read f.text in
                 let back = List.concat_map snd painted in
                 let asked, unlike = C.Loops.held_against ~inside ~says:(C.Gerber.dark_in painted) ~places:50_000 back in
-                Printf.sprintf ": %d loops%s; read back, it %s" (List.length f.loops) (if f.loose > 0 then Printf.sprintf ", %d RUNS NOT CLOSED" f.loose else "")
-                  (if List.length back <> List.length f.loops then Printf.sprintf "HAS %d LOOPS" (List.length back) else if unlike = 0 then Printf.sprintf "says what the field says at %d places" asked else Printf.sprintf "DIFFERS FROM THE FIELD at %d of %d places" unlike asked)
+                Printf.sprintf ": %d outlines%s; read back, it %s" (List.length f.loops) (if f.loose > 0 then Printf.sprintf ", %d RUNS NOT CLOSED" f.loose else "")
+                  (if List.length back <> List.length f.loops then Printf.sprintf "HAS %d OUTLINES" (List.length back) else if unlike = 0 then Printf.sprintf "says what the design says at %d places" asked else Printf.sprintf "DIFFERS FROM THE DESIGN at %d of %d places" unlike asked)
           in
           Printf.printf "  %-28s %s%s\n" f.name f.holds checked)
         files;
@@ -111,6 +118,7 @@ and one name words =
       (try Sys.remove packed with Sys_error _ -> ());
       if Sys.command (Printf.sprintf "cd %s && zip -q -j %s %s >/dev/null 2>&1" (Filename.quote dir) (Filename.quote (full packed)) (String.concat " " (List.map (fun (f : C.Gerber.written) -> Filename.quote f.name) files))) = 0
       then Printf.printf "Packed: %s\n" (full packed);
+      if List.exists (fun (f : C.Board.fill) -> not f.islands) b.pours then print_endline "A piece of a fill that reaches no copper of its net is in these files like the rest: to leave one out, keep an area free there.";
       Printf.printf "Written in %.2f s. Not in these files: anything the board's code does not say.\n" (Unix.gettimeofday () -. began)
   | [ "view" ] ->
       let out = Place.under "boards" (file ^ ".html") in

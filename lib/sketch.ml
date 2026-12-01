@@ -99,12 +99,42 @@ let make spans =
     let side c = cross (b -- a) (c -- a) and least = 1e-12 *. size *. size in
     Float.min (side c) (side d) < -.least && Float.max (side c) (side d) > least
   in
-  for i = 0 to m - 1 do
-    for j = i + 2 to m - 1 do
-      let p, p', name = chords.(i) and q, q', name' = chords.(j) in
-      if (not (i = 0 && j = m - 1)) && apart p p' q q' && apart q q' p p' then fail "%s crosses %s" name name'
+  let check i j =
+    let p, p', name = chords.(i) and q, q', name' = chords.(j) in
+    if (not (i = 0 && j = m - 1)) && apart p p' q q' && apart q q' p p' then fail "%s crosses %s" name name'
+  in
+  if m <= 64 then
+    for i = 0 to m - 1 do
+      for j = i + 2 to m - 1 do
+        check i j
+      done
     done
-  done;
+  else begin
+    (* an outline of many spans: a chord is held against those in the squares of the plane it passes
+       through, in the same order as above, so the same crossing is the first found *)
+    let lx = Array.fold_left (fun v (p, p', _) -> Float.min v (Float.min (fst p) (fst p'))) infinity chords and hx = Array.fold_left (fun v (p, p', _) -> Float.max v (Float.max (fst p) (fst p'))) neg_infinity chords in
+    let ly = Array.fold_left (fun v (p, p', _) -> Float.min v (Float.min (snd p) (snd p'))) infinity chords and hy = Array.fold_left (fun v (p, p', _) -> Float.max v (Float.max (snd p) (snd p'))) neg_infinity chords in
+    let k = max 1 (int_of_float (sqrt (float_of_int m))) in
+    let wx = Float.max 1e-12 (hx -. lx) /. float_of_int k and wy = Float.max 1e-12 (hy -. ly) /. float_of_int k in
+    let at w low v = max 0 (min (k - 1) (int_of_float (Float.floor ((v -. low) /. w)))) in
+    let squares i visit =
+      let p, p', _ = chords.(i) in
+      for a = at wx lx (Float.min (fst p) (fst p')) to at wx lx (Float.max (fst p) (fst p')) do
+        for b = at wy ly (Float.min (snd p) (snd p')) to at wy ly (Float.max (snd p) (snd p')) do
+          visit ((b * k) + a)
+        done
+      done
+    in
+    let held = Array.make (k * k) [] in
+    for i = m - 1 downto 0 do
+      squares i (fun c -> held.(c) <- i :: held.(c))
+    done;
+    for i = 0 to m - 1 do
+      let later = ref [] in
+      squares i (fun c -> List.iter (fun j -> if j >= i + 2 then later := j :: !later) held.(c));
+      List.iter (check i) (List.sort_uniq compare !later)
+    done
+  end;
   sk
 
 (* A pen: [start p |> line "bottom" q |> arc "round" ~centre r |> ... |> close ~name:"left"].
@@ -123,6 +153,11 @@ let arc ?(cw = false) name ~centre b pen =
   let k = max 1 (int_of_float (Float.ceil ((sweep whole /. Float.pi) -. 1e-9))) in
   let cut i = if i = 0 then whole.a else if i = k then b else along whole (float_of_int i /. float_of_int k) in
   { pen with at = b; drawn = List.rev_append (List.init k (fun i -> { whole with a = cut i; b = cut (i + 1) })) pen.drawn }
+
+(* What the pen drew, as it is, where it is known to be an outline: closed, counter-clockwise, and
+   crossing itself nowhere. Nothing of that is looked at ([close] looks). For shapes drawn
+   by rule, thousands at a time. *)
+let closed pen = Array.of_list (List.rev pen.drawn)
 
 (* With [name], a last line back to the start. *)
 let close ?name pen = make (List.rev (match name with Some n when pen.at <> pen.from -> line n pen.from pen | _ -> pen).drawn)

@@ -514,7 +514,7 @@ let union ?(grown = 0.) ?(also = []) (pieces : piece list) =
   let by i = if i < grown_ones then grown else 0. in
   let value = values pieces and near_piece = gathered ~wider:(Float.max 0. grown) pieces in
   let inside p = List.exists (fun i -> value.(i) p < by i) (near_piece p) in
-  (inside, trace ~inside (List.concat (List.mapi (fun i (p : piece) -> outline ~grown:(by i) ~holes:p.holes p.shape p.outline) (Array.to_list pieces))))
+  (inside, trace ~inside (List.concat (List.mapi (fun i (p : piece) -> outline ~grown:(by i) ~holes:p.holes p.shape (outline_of p)) (Array.to_list pieces))))
 
 (* A pour's edge. The pour is a formula: inside the board, as far from its edge and its
    openings as the pour keeps; further than the board's clearance from every piece of
@@ -553,11 +553,11 @@ let pour (b : Circuit_board.t) (f : Circuit_board.fill) =
   let area_curves (a : Circuit_board.placed) = List.map of_span a.spans in
   let curves =
     List.concat_map (beside keeps) (b.outline :: b.cut)
-    @ List.concat_map (fun (p : piece) -> outline ~grown:clearance ~holes:p.holes p.shape p.outline) (Array.to_list others)
+    @ List.concat_map (fun (p : piece) -> outline ~grown:clearance ~holes:p.holes p.shape (outline_of p)) (Array.to_list others)
     @ List.concat_map (fun (o, d) -> ring o (0.5 *. d)) (Array.to_list holes)
     @ (match f.within with Some a -> area_curves a | None -> [])
     @ List.concat_map (fun (_, sides, a) -> if List.mem side sides then area_curves a else []) b.keeps
-    @ List.concat_map (fun ((pad : piece), spokes, gap) -> outline ~grown:gap pad.shape pad.outline @ List.concat_map (fun (s : piece) -> outline s.shape s.outline) spokes) relieved
+    @ List.concat_map (fun ((pad : piece), spokes, gap) -> outline ~grown:gap pad.shape (outline_of pad) @ List.concat_map (fun (s : piece) -> outline s.shape (outline_of s)) spokes) relieved
   in
   let found = trace ~inside curves in
   (* the islands: each loop that goes round copper, the smallest first, so that a place is in the innermost that holds it *)
@@ -568,7 +568,7 @@ let pour (b : Circuit_board.t) (f : Circuit_board.fill) =
   (* a hair to the left of a curve that goes round what it bounds, which is inside it *)
   let inwards c = let x, y = at c 0.5 and hx, hy = heading c 0.5 in (x -. (1e-3 *. hy), y +. (1e-3 *. hx)) in
   let kept = Array.make (Array.length round) f.islands in
-  List.iter (fun (p : piece) -> List.iter (fun c -> let q = inwards c in if inside q then match island q with Some i -> kept.(i) <- true | None -> ()) (outline p.shape p.outline)) own;
+  List.iter (fun (p : piece) -> List.iter (fun c -> let q = inwards c in if inside q then match island q with Some i -> kept.(i) <- true | None -> ()) (outline p.shape (outline_of p))) own;
   let edge =
     List.filteri (fun i _ -> kept.(i)) (Array.to_list round)
     @ List.filter (fun hole -> match hole with c :: _ -> ( match island (inwards c) with Some i -> kept.(i) | None -> false) | [] -> false) about
@@ -584,7 +584,7 @@ let copper (b : Circuit_board.t) side =
   let pours = List.filter_map (fun (f : Circuit_board.fill) -> if f.side = side then Some (pour b f) else None) b.pours in
   let poured = List.map (fun (p : poured) -> within p.edge) pours in
   let inside p = List.exists (fun i -> value.(i) p < 0.) (near_piece p) || List.exists (fun w -> w p) poured in
-  let curves = List.concat_map (fun (p : piece) -> outline ~holes:p.holes p.shape p.outline) (Array.to_list pieces) @ List.concat_map (fun (p : poured) -> List.concat p.edge) pours in
+  let curves = List.concat_map (fun (p : piece) -> outline ~holes:p.holes p.shape (outline_of p)) (Array.to_list pieces) @ List.concat_map (fun (p : poured) -> List.concat p.edge) pours in
   (Array.length pieces, List.length curves, inside, trace ~inside curves, pours)
 
 (* A loop as a sketch's outline, for whatever takes one: a whole circle as two halves. *)
