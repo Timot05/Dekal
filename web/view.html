@@ -1860,15 +1860,21 @@ function draw() {
 }
 
 // Clash: where one thing is inside another, painted red over the picture and seen through whatever is in front.
-// Each body that is shown is drawn alone, which gives how deep its skin is at every pixel; then the bodies whose
-// boxes meet its own draw their boxes over that, and each paints the pixels whose place on the skin is inside it
-// (boxing, boxed): its regions' shaders say so near its own skin, and its cells that are solid all through say
-// so further in. So nothing is worked out ahead, and it is as true as the picture is: of the skin that faces the
-// eye. A pair the design says is meant (Clash.allow, by the parts' names) is not held against each other. What
-// is only shown, a bought part's triangles, has no inside: each mesh's instances are drawn alone like a body,
-// and the bodies paint on them; two bought parts are not held against each other, nor are a board's parts that
-// are drawn as boxes. As the kernel's own check has it (mk52 clash), which says how far and is exact where this
-// lets be what is no deeper than the march is fine.
+// A body is drawn alone, which gives how deep its skin is at every pixel; then a body it may be into draws its
+// boxes over that, and paints the pixels whose place on the skin is inside it (boxing, boxed): its regions'
+// shaders say so near its own skin, and its cells that are solid all through say so further in. So nothing is
+// worked out ahead, and it is as true as the picture is: of the skin that faces the eye.
+//
+// Two bodies are held against each other once: the smaller is the one drawn alone, and the larger paints on it,
+// with those of its regions that are near. Where two solids are into each other, some of the smaller one's skin
+// is inside the larger. Bodies that do not come over each other on the screen are drawn alone in one pass, and
+// each is painted on within its own place there: so a picture is some tens of passes, not two a body.
+//
+// A pair the design says is meant (Clash.allow, by the parts' names) is not held against each other. What is
+// only shown, a bought part's triangles, has no inside: the meshes are drawn alone together, and the bodies paint
+// on them; two bought parts are not held against each other, nor are a board's parts that are drawn as boxes. As
+// the kernel's own check has it (mk52 clash), which says how far and is exact where this lets be what is no
+// deeper than the march is fine.
 function clashes(encoder, w, h) {
   if (clash?.width != w || clash.height != h) {
     for (const t of clash?.all ?? []) t.destroy()
@@ -1883,56 +1889,95 @@ function clashes(encoder, w, h) {
   const depthOf = (texture, keep) => ({ view: texture.createView(), depthLoadOp: 'clear', depthStoreOp: keep ? 'store' : 'discard', depthClearValue: 1 })
   // nothing painted yet, and nothing in front of a thing drawn alone
   encoder.beginRenderPass({ colorAttachments: [clear(clash.red, true)], depthStencilAttachment: depthOf(clash.far, true) }).end()
-  // each body that is shown, with the box it is in: its regions' boxes are in its own frame
+  // A box of a body's own frame as a box of the world's; and where a box of the world is on the screen, in
+  // pixels: nowhere (null), or all of it where the box comes behind the eye.
+  const inWorld = (fr, lo, hi) => {
+    const box = { lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] }
+    for (let c = 0; c < 8; c++) {
+      const own = [0, 1, 2].map(k => (c >> k & 1 ? hi : lo)[k])
+      for (const k of [0, 1, 2]) { const q = fr.o[k] + fr.x[k] * own[0] + fr.y[k] * own[1] + fr.z[k] * own[2]; box.lo[k] = Math.min(box.lo[k], q); box.hi[k] = Math.max(box.hi[k], q) }
+    }
+    return box
+  }
+  const M = projection(placed(), w / h)
+  const onScreen = box => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity
+    for (let c = 0; c < 8; c++) {
+      const q = [0, 1, 2].map(k => (c >> k & 1 ? box.hi : box.lo)[k]), d = M[3] * q[0] + M[7] * q[1] + M[11] * q[2] + M[15]
+      if (d <= 1e-3) return [0, 0, w, h]
+      const x = (M[0] * q[0] + M[4] * q[1] + M[8] * q[2] + M[12]) / d, y = (M[1] * q[0] + M[5] * q[1] + M[9] * q[2] + M[13]) / d
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y)
+    }
+    const l = Math.max(0, Math.floor((x0 + 1) / 2 * w) - 2), r = Math.min(w, Math.ceil((x1 + 1) / 2 * w) + 2), top = Math.max(0, Math.floor((1 - y1) / 2 * h) - 2), foot = Math.min(h, Math.ceil((1 - y0) / 2 * h) + 2)
+    return r > l && foot > top ? [l, top, r - l, foot - top] : null
+  }
+  const meet = (a, b) => [0, 1, 2].every(k => a.lo[k] <= b.hi[k] && b.lo[k] <= a.hi[k])
+  // each body that is shown: the box it is in and each of its runs' boxes, in the world, worked out once
+  model.reach ??= []
   const shown = []
   model.bodies.forEach((b, i) => {
     const made = cuts.get(b.regions)
     if (!made || model.off[i >> 5] >>> (i & 31) & 1) return
-    made.box ??= made.runs.reduce(([lo, hi], run) => [lo.map((v, k) => Math.min(v, run.lo[k])), hi.map((v, k) => Math.max(v, run.hi[k]))], [[Infinity, Infinity, Infinity], [-Infinity, -Infinity, -Infinity]])
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity], fr = b.frame
-    for (let c = 0; c < 8; c++) {
-      const own = [0, 1, 2].map(k => made.box[c >> k & 1][k])
-      const q = [0, 1, 2].map(k => fr.o[k] + fr.x[k] * own[0] + fr.y[k] * own[1] + fr.z[k] * own[2])
-      for (const k of [0, 1, 2]) { lo[k] = Math.min(lo[k], q[k]); hi[k] = Math.max(hi[k], q[k]) }
+    if (model.reach[i]?.made != made) {
+      const runs = made.runs.map(run => inWorld(b.frame, run.lo, run.hi))
+      const box = runs.reduce((all, r) => ({ lo: all.lo.map((v, k) => Math.min(v, r.lo[k])), hi: all.hi.map((v, k) => Math.max(v, r.hi[k])) }), { lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] })
+      model.reach[i] = { i, made, part: b.part, runs, ...box, size: [0, 1, 2].reduce((v, k) => v * Math.max(box.hi[k] - box.lo[k], 1e-3), 1) }
     }
-    shown.push({ i, made, part: b.part, lo, hi })
+    shown.push(model.reach[i])
   })
-  const meet = (a, b) => [0, 1, 2].every(k => a.lo[k] <= b.hi[k] && b.lo[k] <= a.hi[k])
-  // the others painting over a thing drawn alone
-  const paint = others => {
+  // a body's boxes, those near a box of the world, drawn by its own shaders
+  const drawn = (pass, o, near, cells = true) => {
+    let bound = false
+    o.made.runs.forEach((run, k) => {
+      if ((run.cells && !cells) || (near && !meet(near, o.runs[k]))) return
+      if (!bound) { bound = true; pass.setBindGroup(1, model.bodily, [256 * o.i]); pass.setVertexBuffer(0, o.made.buffer) }
+      pass.setPipeline(run.pipeline); pass.draw(36, run.count, 0, run.first)
+    })
+  }
+  const painting = () => {
     const pass = encoder.beginRenderPass({ colorAttachments: [clear(found, false), { view: clash.red.createView(), loadOp: 'load', storeOp: 'store' }], depthStencilAttachment: depthOf(clash.deep, false) })
     pass.setBindGroup(0, clashly()); pass.setBindGroup(2, clash.aloneBehind)
-    for (const o of others) {
-      pass.setBindGroup(1, model.bodily, [256 * o.i]); pass.setVertexBuffer(0, o.made.buffer)
-      for (const run of o.made.runs) { pass.setPipeline(run.pipeline); pass.draw(36, run.count, 0, run.first) }
-    }
+    return pass
+  }
+  // each body with the larger ones it may be into, and where it is on the screen; then in as few passes as
+  // have no two of them over each other there, the largest first
+  const ones = shown.map(one => ({ one, others: shown.filter(o => o != one && (o.size > one.size || (o.size == one.size && o.i > one.i)) && !model.meant.has(one.part + '\n' + o.part) && meet(one, o)), rect: onScreen(one) }))
+    .filter(e => e.others.length && e.rect).sort((a, b) => b.rect[2] * b.rect[3] - a.rect[2] * a.rect[3])
+  const apart = (a, b) => a[0] + a[2] <= b[0] || b[0] + b[2] <= a[0] || a[1] + a[3] <= b[1] || b[1] + b[3] <= a[1]
+  const passes = []
+  for (const e of ones) (passes.find(group => group.every(o => apart(o.rect, e.rect))) ?? passes[passes.push([]) - 1]).push(e)
+  for (const group of passes) {
+    const alone = encoder.beginRenderPass({ colorAttachments: [clear(found, false), clear(found.tinted, false)], depthStencilAttachment: depthOf(clash.alone, true) })
+    alone.setBindGroup(0, alonely()); alone.setBindGroup(2, clash.nothingBehind)
+    for (const { one } of group) drawn(alone, one, null, section.on)
+    alone.end()
+    const pass = painting()
+    for (const { one, others, rect } of group) { pass.setScissorRect(...rect); for (const o of others) drawn(pass, o, one) }
     pass.end()
   }
-  for (const one of shown) {
-    const others = shown.filter(o => o.i != one.i && !model.meant.has(one.part + '\n' + o.part) && meet(one, o))
+  // What is only shown: every instance of every mesh at once. A mesh one of whose names the design says something
+  // of is drawn apart, so that what is meant of it can be left out.
+  const named = new Set([...model.meant].flatMap(pair => pair.split('\n')))
+  const together = [], apartly = []
+  if (show.assets) for (const a of model.assets) (a.names.some(name => named.has(name)) ? apartly : together).push(a)
+  for (const [meshes, names] of [[together, []], ...apartly.map(a => [[a], a.names])]) {
+    if (!meshes.length) continue
+    const box = { lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity] }
+    for (const a of meshes) for (let j = 0; j < a.count; j++) for (const k of [0, 1, 2]) { box.lo[k] = Math.min(box.lo[k], a.placed[16 * j + 9 + k] - a.mesh.reach); box.hi[k] = Math.max(box.hi[k], a.placed[16 * j + 9 + k] + a.mesh.reach) }
+    const others = shown.filter(o => !(names.length && names.every(name => model.meant.has(name + '\n' + o.part))) && meet(box, o))
     if (!others.length) continue
-    const pass = encoder.beginRenderPass({ colorAttachments: [clear(found, false), clear(found.tinted, false)], depthStencilAttachment: depthOf(clash.alone, true) })
-    pass.setBindGroup(0, alonely()); pass.setBindGroup(1, model.bodily, [256 * one.i]); pass.setBindGroup(2, clash.nothingBehind); pass.setVertexBuffer(0, one.made.buffer)
-    for (const run of one.made.runs) if (!run.cells || section.on) { pass.setPipeline(run.pipeline); pass.draw(36, run.count, 0, run.first) }
+    const alone = encoder.beginRenderPass({ colorAttachments: [clear(clash.spare, false)], depthStencilAttachment: depthOf(clash.alone, true) })
+    alone.setBindGroup(0, alonely()); alone.setPipeline(parted)
+    for (const a of meshes) { alone.setVertexBuffer(0, a.mesh.vertices); alone.setVertexBuffer(1, a.instances); alone.setIndexBuffer(a.mesh.corners, 'uint32'); alone.drawIndexed(a.mesh.count, a.count) }
+    alone.end()
+    const pass = painting()
+    for (const o of others) drawn(pass, o, box)
     pass.end()
-    paint(others)
-  }
-  // what is only shown: every instance of a mesh at once
-  if (show.assets) for (const a of model.assets) {
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]
-    for (let j = 0; j < a.count; j++) for (const k of [0, 1, 2]) { lo[k] = Math.min(lo[k], a.placed[16 * j + 9 + k] - a.mesh.reach); hi[k] = Math.max(hi[k], a.placed[16 * j + 9 + k] + a.mesh.reach) }
-    const others = shown.filter(o => !a.names.every(name => model.meant.has(name + '\n' + o.part)) && meet({ lo, hi }, o))
-    if (!others.length) continue
-    const pass = encoder.beginRenderPass({ colorAttachments: [clear(clash.spare, false)], depthStencilAttachment: depthOf(clash.alone, true) })
-    pass.setBindGroup(0, alonely()); pass.setPipeline(parted)
-    pass.setVertexBuffer(0, a.mesh.vertices); pass.setVertexBuffer(1, a.instances); pass.setIndexBuffer(a.mesh.corners, 'uint32')
-    pass.drawIndexed(a.mesh.count, a.count)
-    pass.end()
-    paint(others)
   }
   const over = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'load', storeOp: 'store' }] })
   over.setPipeline(washing); over.setBindGroup(0, plainly()); over.setBindGroup(1, clash.reds); over.draw(3)
   over.end()
+  clash.passes = 2 * passes.length
 }
 
 // The lines and dots over the model: the extracted edges and corners (of the whole model
@@ -2375,6 +2420,7 @@ function status() {
     !said && !asMesh && scene && cut() && told() && !model.compiled?.faced && el('div', {}, 'Drawn in its parts\' colours, without faces, until its one shader is compiled.'),
     !said && !asMesh && scene && model?.bodily && carved(model) < model.bodies.length && !model.uncut.length && el('div', {}, (cut() ? 'Its bodies are drawn as each is cut and compiled' : model.compiled?.pipeline ? 'Drawn by one shader while its bodies, which draw faster, are cut and compiled' : 'Its bodies are being cut and compiled') + `: ${carved(model)} of ${model.bodies.length}.`),
     !said && !asMesh && scene && model?.tints && !(model.compiled?.pipeline || (cut() && carved(model) == model.bodies.length)) && el('div', {}, 'Drawn as a mesh until it can be marched.'),
+    clashing && scene && el('div', {}, asMesh ? 'Clash is not shown with Mesh.' : cut() ? 'Clash: red where one part is inside another, seen through what is in front. What the design says is meant is left out.' : 'Clash is shown once its bodies are cut and compiled.'),
     !said && asMesh && model?.tints && !model.unmeshed.length && meshedOf(model) < model.bodies.length && el('div', {}, `Its bodies are being meshed, and each is drawn when it is: ${meshedOf(model)} of ${model.bodies.length} so far.`),
     !said && asMesh && model?.unmeshed.length > 0 && el('pre', { className: 'bad' }, `${model.unmeshed.length} of its bodies could not be meshed, and are not drawn. The first: ${model.unmeshed[0].said}`),
     !said && losses > 0 && el('div', {}, `The graphics card was lost to the page once${lostTo}. Models are drawn the slower way since, by one shader. Loading the page again tries the faster way again.`),

@@ -452,6 +452,15 @@ let boards () =
      at the pads, more paste. A word is strokes of a pen; written for the back, or in a
      frame turned over, it is on the back and reads from there; and each is in the files
      the board is made from. *)
+  check "a board: a letter of more than one byte is one letter, and ø is an o struck through"
+    (let plain = C.Font.strokes ~size:6. "Donning" and struck = C.Font.strokes ~size:6. "D\195\184nning" in
+     let across lines = List.fold_left (fun (lo, hi) (x, _) -> (Float.min lo x, Float.max hi x)) (infinity, neg_infinity) (List.concat lines) in
+     (* as wide as the word of seven plain letters, with one stroke more: the o's, from its foot to its top *)
+     C.Font.width ~size:6. "D\195\184nning" = C.Font.width ~size:6. "Donning"
+     && across struck = across plain
+     && List.length struck = List.length plain + 1
+     && List.exists (fun line -> match line with [ (x0, y0); (x1, y1) ] -> Float.abs (x1 -. x0 -. 2.8) < 1e-9 && Float.abs (y1 -. y0 -. 4.2) < 1e-9 | _ -> false) struck)
+    "ø is not drawn as an o with a stroke through it";
   check "a board: a word is strokes of a pen, its capitals a size high, about its middle"
     (let lines = C.Font.strokes ~size:6. "A1" in
      let xs = List.concat_map (List.map fst) lines and ys = List.concat_map (List.map snd) lines in

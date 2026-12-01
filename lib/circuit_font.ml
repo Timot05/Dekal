@@ -4,7 +4,8 @@
 
    A letter is drawn in a box 4 wide and 6 high, from its foot; the next one starts 6
    further on. A small letter is the capital at seven tenths. What there is no letter
-   for is a box. *)
+   for is a box. A word is read as UTF-8: a letter is one sign of it, however many bytes,
+   and besides the plain ones there are the three more of Norwegian and Danish. *)
 
 let glyph = function
   | 'A' -> [ [ (0, 0); (0, 4); (2, 6); (4, 4); (4, 0) ]; [ (0, 2); (4, 2) ] ]
@@ -64,8 +65,29 @@ let glyph = function
   | '>' -> [ [ (0, 6); (4, 3); (0, 0) ] ]
   | _ -> [ [ (0, 0); (4, 0); (4, 6); (0, 6); (0, 0) ] ]
 
+(* A word's signs, each by its number (Unicode's): a byte that is no sign's is one that
+   has no letter. *)
+let signs word =
+  let rec go i = if i >= String.length word then [] else let d = String.get_utf_8_uchar word i in Uchar.to_int (Uchar.utf_decode_uchar d) :: go (i + Uchar.utf_decode_length d) in
+  go 0
+
+(* Whether a sign is a small letter, and the capital of it: of the plain letters and of
+   those with a mark (Latin-1, where a small one is 32 after its capital). *)
+let small c = (c >= Char.code 'a' && c <= Char.code 'z') || (c >= 0xE0 && c <= 0xFE && c <> 0xF7)
+let capital c = if small c then c - 32 else c
+
+(* A sign's strokes: a plain one's, or Ø (an O struck through), Å (an A with a ring on it)
+   and Æ. *)
+let sign c =
+  match c with
+  | 0xD8 -> glyph 'O' @ [ [ (0, 0); (4, 6) ] ]
+  | 0xC5 -> glyph 'A' @ [ [ (2, 6); (1, 7); (2, 8); (3, 7); (2, 6) ] ]
+  | 0xC6 -> [ [ (0, 0); (2, 6); (4, 6) ]; [ (2, 6); (2, 0); (4, 0) ]; [ (1, 3); (4, 3) ] ]
+  | c when c < 128 -> glyph (Char.chr c)
+  | _ -> glyph '\000'
+
 (* How wide a word is, its letters [size] high. *)
-let width ~size word = match String.length word with 0 -> 0. | n -> size /. 6. *. float_of_int ((6 * n) - 2)
+let width ~size word = match List.length (signs word) with 0 -> 0. | n -> size /. 6. *. float_of_int ((6 * n) - 2)
 
 (* A word as lines through places, its capitals [size] high, its middle at the origin:
    each a stroke of the pen, a single place where it is a dot. *)
@@ -73,8 +95,8 @@ let strokes ~size word =
   let unit = size /. 6. in
   let left = -0.5 *. width ~size word and foot = -0.5 *. size in
   List.concat
-    (List.init (String.length word) (fun i ->
-         let c = word.[i] in
-         let small = c >= 'a' && c <= 'z' in
-         let k = if small then 0.7 else 1. and x0 = left +. (6. *. unit *. float_of_int i) in
-         List.map (List.map (fun (x, y) -> (x0 +. (k *. unit *. float_of_int x), foot +. (k *. unit *. float_of_int y)))) (glyph (Char.uppercase_ascii c))))
+    (List.mapi
+       (fun i c ->
+         let k = if small c then 0.7 else 1. and x0 = left +. (6. *. unit *. float_of_int i) in
+         List.map (List.map (fun (x, y) -> (x0 +. (k *. unit *. float_of_int x), foot +. (k *. unit *. float_of_int y)))) (sign (capital c)))
+       (signs word))
