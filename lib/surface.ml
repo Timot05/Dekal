@@ -1551,7 +1551,7 @@ let quality (m : t) =
    are written the same ([written]), so the file is closed if the mesh is. *)
 let stl (m : t) =
   let b = Buffer.create (84 + (50 * Array.length m.triangles)) in
-  let head = "muthurcad mesh" in
+  let head = "dekal mesh" in
   Buffer.add_string b head;
   Buffer.add_string b (String.make (80 - String.length head) ' ');
   Buffer.add_int32_le b (Int32.of_int (Array.length m.triangles));

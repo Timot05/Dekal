@@ -1,8 +1,7 @@
 (test
  (name test)
- (libraries muthurcad models unix)
+ (libraries dekal models unix)
  ; the builder, and the kernel's compiled interfaces it reads a project against
  (deps
   %{exe:../embed/embed.bc.exe}
-  (glob_files ../lib/.muthurcad.objs/byte/*.cmi)
-  (glob_files ../compat/.mk52.objs/byte/*.cmi)))
+  (glob_files ../lib/.dekal.objs/byte/*.cmi)))

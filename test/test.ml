@@ -5,7 +5,7 @@
    there. That is asked of the model's field directly, not of the extractor. And a mesh:
    closed, on the surface, and creased where the extraction says the model is. And the
    page's shader: what it skips leaves the field as it is. *)
-open Muthurcad
+open Dekal
 module X = Extract
 
 let failures = ref 0
@@ -1083,19 +1083,19 @@ let clashes () =
    after another and says which it has not; and a file that does not compile stops it,
    with the place said. *)
 let builder () =
-  let embed = "../embed/embed.bc.exe" and kernel = "../lib/.muthurcad.objs/byte" in
-  let dir = Filename.temp_file "muthurcad" "" in
+  let embed = "../embed/embed.bc.exe" and kernel = "../lib/.dekal.objs/byte" in
+  let dir = Filename.temp_file "dekal" "" in
   Sys.remove dir;
   Sys.mkdir dir 0o755;
   let project = Filename.concat dir "lamp" in
   Sys.mkdir project 0o755;
   let write name text = Out_channel.with_open_bin (Filename.concat project name) (fun oc -> output_string oc text) in
   write "size.ml" "let radius = 2.\nlet double x = 2. *. x\n";
-  write "base.ml" "open Muthurcad\n\nlet graph () = Graph.feature __POS__ \"ball\" (fun () -> Solid.sphere \"ball\" (0., 0., 0.) Size.radius)\nlet scaled k () = Solid.sphere \"ball\" (0., 0., 0.) k\nlet not_a_solid () = 3\n";
+  write "base.ml" "open Dekal\n\nlet graph () = Graph.feature __POS__ \"ball\" (fun () -> Solid.sphere \"ball\" (0., 0., 0.) Size.radius)\nlet scaled k () = Solid.sphere \"ball\" (0., 0., 0.) k\nlet not_a_solid () = 3\n";
   let run ?(input = "") args =
-    let out = Filename.temp_file "muthurcad" ".out" and err = Filename.temp_file "muthurcad" ".err" and inp = Filename.temp_file "muthurcad" ".in" in
+    let out = Filename.temp_file "dekal" ".out" and err = Filename.temp_file "dekal" ".err" and inp = Filename.temp_file "dekal" ".in" in
     Out_channel.with_open_bin inp (fun oc -> output_string oc input);
-    let code = Sys.command (Printf.sprintf "%s -I %s -I ../compat/.mk52.objs/byte %s < %s > %s 2> %s" embed kernel (String.concat " " (List.map Filename.quote args)) inp out err) in
+    let code = Sys.command (Printf.sprintf "%s -I %s %s < %s > %s 2> %s" embed kernel (String.concat " " (List.map Filename.quote args)) inp out err) in
     let read p = let s = In_channel.with_open_bin p In_channel.input_all in Sys.remove p; s in
     Sys.remove inp;
     (code, read out, read err)
@@ -1111,13 +1111,7 @@ let builder () =
   let code, said, _ = run ~input:(Printf.sprintf "list\nbuild base.graph %s\nbuild base.nothing %s\n" file file) [ project; "-serve" ] in
   let lines = List.filter (fun l -> not (String.starts_with ~prefix:"child " l)) (String.split_on_char '\n' (String.trim said)) in
   check "builder: kept running, it lists, builds one, and says it has not the other" (code = 0 && lines = [ "ready"; "base.graph"; "."; "ok"; "failed" ] && Sys.file_exists file) (String.concat " | " lines);
-  (* the kernel's name until December 2026 *)
-  let older = Filename.concat dir "older" in
-  Sys.mkdir older 0o755;
-  Out_channel.with_open_bin (Filename.concat older "base.ml") (fun oc -> output_string oc "open Mk52\n\nlet graph () = Solid.sphere \"ball\" (0., 0., 0.) 2.\n");
-  let code, listed, err = run [ older ] in
-  check "builder: a design written when the kernel was called mk52 still builds" (code = 0 && listed = "base.graph\n") (Printf.sprintf "%d %S %S" code listed err);
-  write "wrong.ml" "let wrong () = Muthurcad.Solid.sphere \"ball\" (0., 0., 0.) \"two\"\n";
+  write "wrong.ml" "let wrong () = Dekal.Solid.sphere \"ball\" (0., 0., 0.) \"two\"\n";
   let code, _, err = run [ project ] in
   let has part = let n = String.length part in let rec at i = i + n <= String.length err && (String.sub err i n = part || at (i + 1)) in at 0 in
   check "builder: a file that does not compile is said, with the place" (code <> 0 && has "wrong.ml\", line 1" && has "string") err

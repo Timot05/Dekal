@@ -1,3 +1,0 @@
-#!/bin/sh
-# The command by the name it had until December 2026: it is muthurcad now, and this runs it.
-exec "$(cd "$(dirname "$0")" && pwd -P)/muthurcad" "$@"

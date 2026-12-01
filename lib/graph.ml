@@ -66,7 +66,7 @@ type feature = {
   mutable each : t list;
       (** made inside a shape that is copied: what it built, copy by copy, which [result]
           is all of together. Each is a part of its own to what holds parts against each
-          other (muthurcad clash). None: [result] is all there is. *)
+          other (dekal clash). None: [result] is all there is. *)
 }
 
 let features : feature list ref = ref []

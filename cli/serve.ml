@@ -1,41 +1,41 @@
-(* The server behind the page (web/view.html): muthurcad open starts one in a design folder,
-   and it stays until muthurcad stop. It listens on this machine only.
+(* The server behind the page (web/view.html): dekal open starts one in a design folder,
+   and it stays until dekal stop. It listens on this machine only.
 
-   It holds no model and no kernel. What the page needs worked out, it runs the muthurcad
+   It holds no model and no kernel. What the page needs worked out, it runs the dekal
    command for, as a person would in a terminal, so a kernel built again is the kernel
    the next request gets; the page itself is read from the tool each time it is asked
    for. What it does on its own is watch the design's code: a project whose code was
-   saved is built again (muthurcad refresh), and the page sees the models change. It watches
+   saved is built again (dekal refresh), and the page sees the models change. It watches
    the kernel's source too: a built model is good for the kernel it was built with and
    no other (Emit), so when that changes every project is built again.
 
      GET  /                          the page
      GET  /look                      what is open, the model to bring to the front, and
                                      what the last build said
-     GET  /scene?name=&solo=&hide=   how a model is drawn (muthurcad scene), with the
+     GET  /scene?name=&solo=&hide=   how a model is drawn (dekal scene), with the
                                      features in hide (5,8) taken out
      GET  /gates?name=&solo=         where its shader's gates are entered: the table
      GET  /regions?name=&solo=&most= the model cut into at most so many regions, a shader
-                                     each (muthurcad regions)
+                                     each (dekal regions)
      GET  /asset?id=                 something a model shows from outside, as triangles
-     GET  /bodies?name=&solo=&hide=  the model's bodies meshed, those that are not yet (muthurcad
+     GET  /bodies?name=&solo=&hide=  the model's bodies meshed, those that are not yet (dekal
                                      bodies), or with &regions= each cut into regions:
                                      answered when they all are
      GET  /meshed                    the bodies that are meshed or cut, by their numbers
      GET  /body?id=                  a body as triangles, or its regions
      GET  /edges?name=               its edges and corners, or null
-     GET  /pick?name=&solo=&ray=     what a ray hits (muthurcad pick): ox,oy,oz,dx,dy,dz; with cut=nx,ny,nz,off,
+     GET  /pick?name=&solo=&ray=     what a ray hits (dekal pick): ox,oy,oz,dx,dy,dz; with cut=nx,ny,nz,off,
                                      in the picture as that plane cuts it
-     POST /close?name=               muthurcad close, for the person
+     POST /close?name=               dekal close, for the person
      POST /state?name=               what the page shows of a model, kept for an agent *)
-open Muthurcad
+open Dekal
 
 let tool = Place.command ()
 let read path = In_channel.with_open_bin path In_channel.input_all
 
 (* The command run here: whether it succeeded, what it printed, what it said went wrong. *)
 let run args =
-  let said = Filename.temp_file "muthurcad" ".said" in
+  let said = Filename.temp_file "dekal" ".said" in
   Fun.protect
     ~finally:(fun () -> Sys.remove said)
     (fun () ->
@@ -83,7 +83,7 @@ let watch () =
 (* When a file was written, as text: a number in JSON would lose the end of it. *)
 let stamp path = try Printf.sprintf "%.6f" (Unix.stat path).Unix.st_mtime with Unix.Unix_error _ -> ""
 
-(* A page is looking: noted at most once a second, for muthurcad view, which opens a page
+(* A page is looking: noted at most once a second, for dekal view, which opens a page
    only when none is. *)
 let noted = ref 0.
 
@@ -227,7 +227,7 @@ let listen () =
 let main () =
   let sock, port = listen () in
   ignore (Place.folder Place.made);
-  Out_channel.with_open_bin Place.server (fun oc -> Printf.fprintf oc "%d %d muthurcad\n" (Unix.getpid ()) port);
+  Out_channel.with_open_bin Place.server (fun oc -> Printf.fprintf oc "%d %d\n" (Unix.getpid ()) port);
   (* told to stop, it goes at once, without the leave-taking of exit: that flushes every
      open channel, and one to a page that went away in the middle of an answer can be
      left locked for good, which kept a stopped server from ever going *)

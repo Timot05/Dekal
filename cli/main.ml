@@ -1,30 +1,30 @@
-(* muthurcad: the tool's one way in. Run in a design folder (a folder of projects, made with
-   muthurcad init), or anywhere below it:
+(* dekal: the tool's one way in. Run in a design folder (a folder of projects, made with
+   dekal init), or anywhere below it:
 
-     muthurcad init                       make this folder a design folder
-     muthurcad open                       open the page here, in the browser: it shows each
-                                     model opened with muthurcad view; a project is built
+     dekal init                       make this folder a design folder
+     dekal open                       open the page here, in the browser: it shows each
+                                     model opened with dekal view; a project is built
                                      again whenever its code is saved
-     muthurcad view <model>               build a model and show it in the page, in front;
+     dekal view <model>               build a model and show it in the page, in front;
                                      "open <model>" is the same
-     muthurcad models                     the projects here and their functions; muthurcad models
+     dekal models                     the projects here and their functions; dekal models
                                      shapes lists the tool's own small shapes
-     muthurcad close <model> ...          close those models in the page
-     muthurcad status                     whether the page is served here and where, and what
+     dekal close <model> ...          close those models in the page
+     dekal status                     whether the page is served here and where, and what
                                      is open in it
-     muthurcad stop                       stop serving the page
-     muthurcad extract <model> [cells]    its edges and corners (32, 64 or 128 cells across it:
+     dekal stop                       stop serving the page
+     dekal extract <model> [cells]    its edges and corners (32, 64 or 128 cells across it:
                                      64 unless said), printed, and drawn in the page if
                                      it is open
-     muthurcad mesh <model> tol=0.05      its surface as triangles attached to its creases and
+     dekal mesh <model> tol=0.05      its surface as triangles attached to its creases and
                                      corners, none further than that from it and no more
                                      of them than that takes: an STL file (binary, one
                                      solid) for a slicer, what the mesh is like, and a
                                      picture of it
-     muthurcad mesh <model> [cells] [raw] the same in cells all of one size (32 to 256 across
+     dekal mesh <model> [cells] [raw] the same in cells all of one size (32 to 256 across
                                      it: 64 unless said) and its triangles even (raw: as
                                      marched, not made even)
-     muthurcad board <model> [...]        the circuit board a model builds (lib/circuit.ml): its
+     dekal board <model> [...]        the circuit board a model builds (lib/circuit.ml): its
                                      copper held against its nets and its edge (shorts,
                                      two nets too near, copper too near the edge, nets
                                      left in pieces; check all for every one found,
@@ -39,37 +39,37 @@
                                      picture [front|back|inner1|all] for a PNG
                                      of it, each net a colour; view for a page that
                                      draws it with the graphics card, to move about in.
-                                     The model's own page (muthurcad view) shows the copper
+                                     The model's own page (dekal view) shows the copper
                                      too, on the board where it is in the model
-     muthurcad footprint <file> ...       footprint files (.kicad_mod) as OCaml, printed: read
+     dekal footprint <file> ...       footprint files (.kicad_mod) as OCaml, printed: read
                                      once, and code in the project from then on
-     muthurcad outline <model> [out=]     the outline of a flat part, a board's: the edges round
+     dekal outline <model> [out=]     the outline of a flat part, a board's: the edges round
                                      its top, holes too, as the lines, arcs and circles
                                      they are, in a DXF file in mm whose path is printed
-     muthurcad picture <model> [...]      a picture of it, made by the kernel with no page and
+     dekal picture <model> [...]      a picture of it, made by the kernel with no page and
                                      no graphics card: a PNG, whose path is printed. After
                                      the model, any of: yaw=40 pitch=26 (degrees; pitch 90
                                      looks straight down) distance=1.5 (domain diagonals
                                      from the target) target=x,y,z edges mesh paint
                                      size=800x600 out=file.png
-     muthurcad skins <model>              its faces of no thickness: where two faces lie on one
+     dekal skins <model>              its faces of no thickness: where two faces lie on one
                                      surface with air on both sides, which shows as a
                                      flaw and says a cut should go a little further
-     muthurcad clash <model> [other]      whether its parts run into each other, touch, or are
+     dekal clash <model> [other]      whether its parts run into each other, touch, or are
                                      nearer than gap=0.3: every pair of them, and its
                                      bought parts against them; or its parts against
                                      another model's, as a housing against what moves
-     muthurcad section <model> z=-4.5     a cut through it, as a picture: what is solid in the
+     dekal section <model> z=-4.5     a cut through it, as a picture: what is solid in the
                                      plane where that coordinate (x=, y= or z=) is that
                                      number, each part in a colour of its own, with a
                                      scale. The two other coordinates may be given
                                      from:to, as x=60:78, to look closer. Also: paint (the
                                      model's own colours), width=1000, out=file.png, and
                                      text (the cut as letters, with columns=100)
-     muthurcad new <project> <file>       a new file with one function, a block to start from
-     muthurcad brief <model>              what an agent working on that function is told
-     muthurcad mcp                        the kernel and the page as tools for an agent
-     muthurcad install                    put the command on the path (~/.local/bin/muthurcad)
+     dekal new <project> <file>       a new file with one function, a block to start from
+     dekal brief <model>              what an agent working on that function is told
+     dekal mcp                        the kernel and the page as tools for an agent
+     dekal install                    put the command on the path (~/.local/bin/dekal)
 
    and five the page is served with: serve is its server (cli/serve.ml), which runs the
    others; refresh [<project> ...] builds projects again and each of their open models;
@@ -88,34 +88,34 @@
    The page (web/view.html) is the window: it draws on the graphics card, through WebGPU,
    with a shader the kernel wrote, and holds no model. Its server stays, and does no
    more than run this command for what the page needs worked out. They meet in the
-   design's _muthurcad/ (lib/place.ml): a model is open for as long as its file is in
-   _muthurcad/open/. An agent works in the person's editor, and does not go through the page
+   design's _dekal/ (lib/place.ml): a model is open for as long as its file is in
+   _dekal/open/. An agent works in the person's editor, and does not go through the page
    to see: a picture is made here, by the kernel.
 
-   The tool is where its script is (MUTHURCAD_HOME). With its source, a design folder is a
-   dune project with a link, muthurcad, to the tool: through it the design's code is compiled
+   The tool is where its script is (DEKAL_HOME). With its source, a design folder is a
+   dune project with a link, dekal, to the tool: through it the design's code is compiled
    against the tool's kernel, as it is now. A released tool has no source to link to and
    compiles nothing: its builder reads a project's code itself (cli/project.ml), and a
-   design folder is one with the file muthurcad.design in it. *)
-open Muthurcad
+   design folder is one with the file dekal.design in it. *)
+open Dekal
 
-let usage = "muthurcad init | open | view <model> | models [shapes] | close <model> ... | status | stop | extract <model> [32 | 64 | 128] | mesh <model> [32 | 64 | 128 | 256] [raw] | outline <model> [out=file.dxf] | picture <model> [yaw= pitch= distance= target= edges mesh size= out=] | skins <model> | clash <model> [other model] [gap=0.3] | section <model> x=|y=|z=<number> [the others from:to] [paint] [text] [width=] [columns=] [out=] | new <project> <file> | brief <model> | mcp | install"
+let usage = "dekal init | open | view <model> | models [shapes] | close <model> ... | status | stop | extract <model> [32 | 64 | 128] | mesh <model> [32 | 64 | 128 | 256] [raw] | outline <model> [out=file.dxf] | picture <model> [yaw= pitch= distance= target= edges mesh size= out=] | skins <model> | clash <model> [other model] [gap=0.3] | section <model> x=|y=|z=<number> [the others from:to] [paint] [text] [width=] [columns=] [out=] | new <project> <file> | brief <model> | mcp | install"
 let home = Place.home ()
 let command = Place.command ()
 
 (* The design folder: here or above, the folder with a dune-project and the link to the
    tool, or the one marked as a design folder by a tool that has no source. *)
 let rec design dir =
-  if (Sys.file_exists (Filename.concat dir "dune-project") && List.exists (fun link -> Place.is_dir (Filename.concat dir link)) Place.links) || Place.marked dir then Some dir
+  if (Sys.file_exists (Filename.concat dir "dune-project") && Place.is_dir (Filename.concat dir "dekal")) || Sys.file_exists (Filename.concat dir Place.marker) then Some dir
   else let up = Filename.dirname dir in if up = dir then None else design up
-let () = match design (Sys.getcwd ()) with Some d -> Sys.chdir d; Place.settled () | None -> ()
+let () = match design (Sys.getcwd ()) with Some d -> Sys.chdir d | None -> ()
 
 (* ---- The page ---- *)
 
 (* The server running here, by what it wrote down when it started: its process and its port. *)
 let running () =
   match List.map int_of_string_opt (String.split_on_char ' ' (String.trim (In_channel.with_open_bin Place.server In_channel.input_all))) with
-  | Some pid :: Some port :: ([] | [ None ]) -> ( try Unix.kill pid 0; Some (pid, port) with Unix.Unix_error _ -> None)
+  | [ Some pid; Some port ] -> ( try Unix.kill pid 0; Some (pid, port) with Unix.Unix_error _ -> None)
   | _ | (exception Sys_error _) -> None
 
 (* The server told to stop, and waited for: one that has not gone in two seconds is
@@ -131,7 +131,7 @@ let stop pid =
   end
 
 (* The server started here if it is not running, on its own: it outlives this command.
-   What it says goes to _muthurcad/server.log. Its port, once it has one. *)
+   What it says goes to _dekal/server.log. Its port, once it has one. *)
 let start () =
   match running () with
   | Some (_, port) -> port
@@ -139,7 +139,7 @@ let start () =
       let null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 and log = Unix.openfile (Filename.concat (Place.folder Place.made) "server.log") [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_TRUNC ] 0o644 in
       ignore (Unix.create_process Sys.executable_name [| Sys.executable_name; "serve" |] null log log);
       List.iter Unix.close [ null; log ];
-      let rec wait tries = match running () with Some (_, port) -> port | None -> if tries = 0 then failwith "the page's server did not start: see _muthurcad/server.log" else (Unix.sleepf 0.05; wait (tries - 1)) in
+      let rec wait tries = match running () with Some (_, port) -> port | None -> if tries = 0 then failwith "the page's server did not start: see _dekal/server.log" else (Unix.sleepf 0.05; wait (tries - 1)) in
       wait 100
 
 (* The page opened in the browser ($BROWSER, if that is set, else the system's own),
@@ -253,7 +253,7 @@ let () =
         end
         else begin
           let projects = Project.projects () in
-          if projects = [] then print_endline "No projects here: this is not a design folder, or it is an empty one (muthurcad init makes one, muthurcad new <project> <file> its first project).";
+          if projects = [] then print_endline "No projects here: this is not a design folder, or it is an empty one (dekal init makes one, dekal new <project> <file> its first project).";
           List.iter
             (fun p ->
               Printf.printf "%s/\n" p;
@@ -262,7 +262,7 @@ let () =
               | Ok functions -> List.iter (fun f -> Printf.printf "  %s.%s\n" p (if Filename.extension f = ".graph" then Filename.remove_extension f else f)) functions);
               print_newline ())
             projects;
-          Printf.printf "%d small shapes of the tool's own: muthurcad models shapes\n" (List.length shapes)
+          Printf.printf "%d small shapes of the tool's own: dekal models shapes\n" (List.length shapes)
         end
     | [ "open" ] ->
         let port = start () in
@@ -287,7 +287,7 @@ let () =
         let open_ = Place.opened () in
         List.iter (fun n -> if List.mem n open_ then (close n; Printf.printf "%s is closed\n" n) else Printf.printf "%s is not open\n" n) names
     | [ "status" ] ->
-        print_endline (match running () with None -> "The page is not served here: muthurcad open starts it." | Some (_, port) -> Printf.sprintf "The page is served here: http://localhost:%d/" port);
+        print_endline (match running () with None -> "The page is not served here: dekal open starts it." | Some (_, port) -> Printf.sprintf "The page is served here: http://localhost:%d/" port);
         (match Place.opened () with [] -> print_endline "  nothing is open" | names -> List.iter (Printf.printf "  %s\n") names)
     | [ "stop" ] -> ( match running () with None -> print_endline "The page is not served here." | Some (pid, _) -> stop pid; print_endline "The page's server is stopped.")
     | "extract" :: name :: cells ->
@@ -363,7 +363,7 @@ let () =
         | _ -> failwith "pick <model> <feature> ox oy oz dx dy dz [nx ny nz off]")
     | [ "new"; project; file ] ->
         let path = Project.create project file in
-        Printf.printf "%s made: its graph is a block to start from. See it with: muthurcad view %s.%s\n" path project file
+        Printf.printf "%s made: its graph is a block to start from. See it with: dekal view %s.%s\n" path project file
     | [ "brief"; name ] -> print_endline (Project.brief name)
     | [ "init" ] ->
         (* with the tool's source, a dune project of its own; without, the mark that this
@@ -372,18 +372,18 @@ let () =
            tools for an agent *)
         let here = Sys.getcwd () in
         let write path text = if Sys.file_exists path then Printf.printf "%s is there already: left as it is\n" path else (Out_channel.with_open_bin path (fun oc -> output_string oc text); Printf.printf "%s made\n" path) in
-        if Place.sourced () then write "dune-project" "(lang dune 3.0)\n" else write Place.marker "A design folder of MuthurCAD: each folder here with .ml files in it is a project.\n";
-        if List.exists Sys.file_exists Place.links then Printf.printf "%s is there already: left as it is\n" (Place.link ()) else (Unix.symlink (if Filename.dirname home = Filename.dirname here then Filename.concat ".." (Filename.basename home) else home) "muthurcad"; print_endline "muthurcad made: a link to the tool");
-        write ".gitignore" "_muthurcad/\n_build/\n";
-        write ".mcp.json" (Printf.sprintf "{\n  \"mcpServers\": {\n    \"muthurcad\": {\n      \"command\": %s,\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n" (Json.quote command));
-        print_endline "This is a design folder now. muthurcad new <project> <file> makes a project and its first file, and muthurcad open opens the page."
+        if Place.sourced () then write "dune-project" "(lang dune 3.0)\n" else write Place.marker "A design folder of Dekal: each folder here with .ml files in it is a project.\n";
+        if Sys.file_exists "dekal" then print_endline "dekal is there already: left as it is" else (Unix.symlink (if Filename.dirname home = Filename.dirname here then Filename.concat ".." (Filename.basename home) else home) "dekal"; print_endline "dekal made: a link to the tool");
+        write ".gitignore" "_dekal/\n_build/\n";
+        write ".mcp.json" (Printf.sprintf "{\n  \"mcpServers\": {\n    \"dekal\": {\n      \"command\": %s,\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n" (Json.quote command));
+        print_endline "This is a design folder now. dekal new <project> <file> makes a project and its first file, and dekal open opens the page."
     | [ "install" ] ->
         let bin = Filename.concat (Sys.getenv "HOME") ".local/bin" in
         if not (Project.is_dir bin) then failwith (bin ^ " is not there: make it and put it on your PATH, then try again");
-        let shim = Filename.concat bin "muthurcad" in
-        Out_channel.with_open_bin shim (fun oc -> Printf.fprintf oc "#!/bin/sh\n# muthurcad, the command of MuthurCAD: the tool at %s\nexec %s \"$@\"\n" home (Filename.quote command));
+        let shim = Filename.concat bin "dekal" in
+        Out_channel.with_open_bin shim (fun oc -> Printf.fprintf oc "#!/bin/sh\n# dekal, the command of Dekal: the tool at %s\nexec %s \"$@\"\n" home (Filename.quote command));
         Unix.chmod shim 0o755;
-        Printf.printf "%s made: muthurcad now runs the tool at %s\n" shim home
+        Printf.printf "%s made: dekal now runs the tool at %s\n" shim home
     | [ "mcp" ] -> Mcp.run ()
     | _ -> prerr_endline usage; exit 2
   with Failure why -> prerr_endline why; exit 2

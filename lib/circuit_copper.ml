@@ -60,8 +60,8 @@ let shares a b = List.exists (fun s -> List.mem s b.on) a.on
 let turned (x, y) degrees = let a = degrees *. Float.pi /. 180. in ((x *. cos a) -. (y *. sin a), (x *. sin a) +. (y *. cos a))
 let ( ++ ) (ax, ay) (bx, by) = (ax +. bx, ay +. by)
 
-(* With MUTHURCAD_TIMES set, how long each stage of a board's work took is said as it is done. *)
-let clocked = Sys.getenv_opt "MUTHURCAD_TIMES" <> None || Sys.getenv_opt "MK52_TIMES" <> None
+(* With DEKAL_TIMES set, how long each stage of a board's work took is said as it is done. *)
+let clocked = Sys.getenv_opt "DEKAL_TIMES" <> None
 let timed what work = if not clocked then work () else (let t = Sys.time () in let made = work () in Printf.eprintf "  %-44s %6.3f s\n%!" what (Sys.time () -. t); made)
 
 (* ---- Shapes ---- *)

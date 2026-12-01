@@ -19,10 +19,10 @@
    part of an assembly. Inside the function a part, a trace and a via are made where
    the kernel's frames put them (Graph.within, a feature's frame), a frame turned over
    being the board's back; and the board itself goes with whatever model it is built
-   in, and muthurcad board <model> checks it, draws it and opens it in a page.
+   in, and dekal board <model> checks it, draws it and opens it in a page.
 
    Each of these is a file of its own, circuit_<name>.ml: under one name here so that
-   none of them is taken for a file of a project that has opened Muthurcad. *)
+   none of them is taken for a file of a project that has opened Dekal. *)
 module Copper = Circuit_copper
 module Footprint = Circuit_footprint
 module Board = Circuit_board

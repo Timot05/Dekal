@@ -1,7 +1,7 @@
 (* What the page asks of a model that is open, answered from the file the command wrote
-   for it (_muthurcad/open/<model>.model): how it is drawn, and what a ray through it hits.
+   for it (_dekal/open/<model>.model): how it is drawn, and what a ray through it hits.
    Each is one run of the command, printed as JSON: the page holds no model and no kernel. *)
-open Muthurcad
+open Dekal
 
 let num v = Json.Num v
 let int v = Json.Num (float_of_int v)
@@ -102,7 +102,7 @@ let without (m : Emit.t) ~solo hidden (graph : Graph.t) =
 
 (* The model as it was last built, and the graph to show. *)
 let shown name view =
-  let m = try Emit.read ~kernel:(Place.kernel ()) (Place.model name) with Sys_error _ -> failwith (Printf.sprintf "%s is not open: muthurcad view %s" name name) in
+  let m = try Emit.read ~kernel:(Place.kernel ()) (Place.model name) with Sys_error _ -> failwith (Printf.sprintf "%s is not open: dekal view %s" name name) in
   let graph = if view.solo = 0 then m.built.graph else match List.find_opt (fun (f : Graph.feature) -> f.fid = view.solo) m.built.features with Some { result = Some g; _ } -> g | _ -> failwith "no such feature" in
   (m, without m ~solo:view.solo view.hidden graph)
 
@@ -492,8 +492,8 @@ let scene name view =
      is into what, which leaves out the pairs the design says are meant (Clash.allow) *)
   let top, named = Project.part_of m in
   let part b = Json.Str (named (top p.feature.(bodies.bodies.(b).node))) in
-  (* MUTHURCAD_COPIES=0: every copy written out where it is, as before there were copies, to hold the one against the other *)
-  let s = Shader.model ~shared:((match Sys.getenv_opt "MUTHURCAD_COPIES" with Some v -> Some v | None -> Sys.getenv_opt "MK52_COPIES") <> Some "0") p bodies in
+  (* DEKAL_COPIES=0: every copy written out where it is, as before there were copies, to hold the one against the other *)
+  let s = Shader.model ~shared:(Sys.getenv_opt "DEKAL_COPIES" <> Some "0") p bodies in
   let g = Shader.decisions p bodies (Prog.ctx p) s ~lo:m.lo ~hi:m.hi in
   Out_channel.with_open_bin (gates name view) (fun oc -> output_bytes oc g.table);
   let faces = faces_of m p graph in

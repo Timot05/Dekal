@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "muthurcad": {
-      "command": "./muthurcad",
+    "dekal": {
+      "command": "./dekal",
       "args": ["mcp"]
     }
   }

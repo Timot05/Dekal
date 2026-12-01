@@ -1,6 +1,6 @@
 (library
- (name muthurcad)
- (public_name muthurcad)
+ (name dekal)
+ (public_name dekal)
  (libraries unix)
  (ocamlopt_flags
   (:standard -O3 -inline 200)))
