@@ -96,7 +96,7 @@
   .acts { position: absolute; right: var(--s2); top: 2px; bottom: 2px; display: none; align-items: center; gap: var(--s1); padding: 0 var(--s1) 0 var(--s2); background: var(--paper); }
   .row:hover .acts, .row:focus-within .acts, .acts:has(.on) { display: flex; }
   .row.on .acts { background: var(--accent-wash); }
-  .row.feat .acts { right: calc(var(--s3) + 2 * 22px + var(--s1)); }
+  .row.feat .acts { right: calc(var(--s3) + 3 * 22px + var(--s1)); }
   /* before a feature's name: the mark that opens and shuts what is made inside it, or
      as much room where nothing is */
   .fold { all: unset; box-sizing: border-box; flex: none; display: grid; place-items: center; width: 16px; height: 22px; margin-right: calc(-1 * var(--s1)); cursor: pointer; }
@@ -112,6 +112,12 @@
   .tog.shown { color: var(--ink-2); }   /* the usual: said quietly */
   .tog.hidden { color: var(--ink); }    /* taken out: the one thing on a faint row that is not */
   .tog.alone.on { color: var(--accent); }
+  /* how much a feature hides: a knob, its line from its middle to its rim, turned from lower left (nothing) round to lower right (all) */
+  .tog.knob { cursor: ns-resize; touch-action: none; }
+  .tog.knob i { position: relative; box-sizing: border-box; width: 12px; height: 12px; border: 1.3px solid currentColor; border-radius: 50%; }
+  .tog.knob i::after { content: ''; position: absolute; left: 50%; top: 50%; width: 1.3px; height: 5.5px; margin-left: -0.65px; background: currentColor; transform-origin: 50% 0; transform: rotate(var(--turn, 315deg)); }
+  .tog.knob.on { color: var(--accent); }
+  .tog.none { cursor: default; pointer-events: none; }
   .tog.faint { opacity: .4; }
 
   /* ---- Under the lists: what is being built, what went wrong, how large the model is ---- */
@@ -129,6 +135,11 @@
   #viewbar button:hover { color: var(--ink); background: var(--hover); }
   #viewbar button[aria-pressed="true"] { color: var(--paper); background: var(--ink); }
   #viewbar button:disabled { color: var(--ink-3); pointer-events: none; }
+  /* how much the parts hide: a knob, as Rein's view of the product has one beside each part. Its line goes from
+     its middle to its rim, turned from lower left (nothing) round to lower right (whole) */
+  #viewbar button.knob { display: flex; align-items: center; padding: 0 var(--s2); cursor: ns-resize; touch-action: none; }
+  #viewbar button.knob i { position: relative; box-sizing: border-box; width: 13px; height: 13px; border: 1px solid currentColor; border-radius: 50%; }
+  #viewbar button.knob i::after { content: ''; position: absolute; left: 50%; top: 50%; width: 1.5px; height: 6px; margin-left: -0.75px; background: currentColor; transform-origin: 50% 0; transform: rotate(var(--turn, 315deg)); }
   /* which layer of a board's copper is drawn: a choice among the buttons */
   #viewbar select { box-sizing: border-box; height: var(--bar); margin: 0; padding: 0 var(--s2); border: 0; border-left: 1px solid var(--rule); border-radius: 0; font: inherit; font-size: 12px; color: var(--ink-2); background: var(--paper); cursor: pointer; }
   #viewbar select + button { border-left: 1px solid var(--rule); }
@@ -179,8 +190,9 @@
       <button id="showSketches" aria-pressed="true" title="The outlines of its sketches">Sketches</button>
       <button id="showFrames" aria-pressed="true" title="The frames its features sit in">Frames</button>
       <button id="showCopper" aria-pressed="true" title="The copper of the model's circuit boards (lib/circuit.ml), drawn on each board where it is: every piece on its layer, a net a colour. With Faces off it is copper's own colour.">Copper</button>
-      <select id="copperLayer" hidden aria-label="Which layer of copper is drawn" title="Which layer of a circuit board's copper is drawn. As seen: the front's from in front of the board, the back's from behind, as the board is. Or one layer, those inside the board too (a ground plane, a power plane): drawn on the face that is seen, as if the board were clear down to it."></select>
+      <select id="copperLayer" hidden aria-label="Which layer of copper is drawn" title="Which layers of a circuit board's copper are drawn. All: every layer at its own height in the board, which is seen into, the deeper the fainter, with the vias through it. Or one layer alone, those inside the board too (a ground plane, a power plane)."></select>
       <button id="showAssets" aria-pressed="true" title="What the model shows from outside, each where its code puts it: STEP files and meshes, and the parts on its circuit boards, each a box as big as the part. They are seen only: nothing is cut by them, and a click goes through them.">Assets</button>
+      <button id="partsHide" class="knob" aria-label="How much the parts hide of what is behind them" title="How much the parts hide of what is behind them: drag up or down. Turned right round they are as they are; turned back they are seen through, more and more, and the board under them with them. A double click makes them whole again."><i></i></button>
       <button id="faces" aria-pressed="true" title="Each face in a colour of its own, and what is picked out shown. Off: the object as it is, every part in the colour its code gives it, grey where it gives none.">Faces</button>
     </div>
     <div class="group">
@@ -224,7 +236,16 @@ const section = { on: false, axis: 2, at: null, flip: false }
 let measuring = false, started = null, spelt = null
 const measures = []
 const show = { edges: true, sketches: true, frames: true, assets: true, copper: true }
-let layerShown = null, layeredFor = null   // the one layer of a board's copper that is drawn, whichever side it is seen from; none: each as it is seen
+let partsHide = 1   // how much the parts hide of what is behind them: 1 all, as they are; less, and they are seen through
+// How much a feature hides of what is behind it, where that is less than all: its number to a share, 0 for the
+// whole model. A thing hides as much as its feature and every feature that one was made in, together. [fainted]
+// counts the changes, for what is kept on the graphics card to know it is behind.
+let faint = new Map(), fainted = 0
+let layerShown = null, layeredFor = null   // the one layer of a board's copper that is drawn; none: all of them, as the board is seen into
+// How a board is seen into: how much fainter each layer deeper is, how solid a fill is, how dark a layer's shadow
+// on the one under it, how much the board bends the line of sight (glass and epoxy: 1.5), and how far apart its
+// layers are drawn (1: as they are).
+const board = { haze: 0.16, planes: 0.35, shade: 0.5, bends: 1.5, apart: 1 }
 let said = '', building = false, asking = 0, took = null
 // what was last seen of the folder: the model in front as the command wrote it, and the
 // note of which model to bring to the front
@@ -290,34 +311,52 @@ function projection(p, aspect) {
 }
 
 // ---- The shaders ----
-// A fill of a board (lib/circuit_pour.ml, lib/circuit_page.ml), worked out at every pixel
-// it covers from the grid the kernel sends. A cell's list, for the layer the fill is on:
-// first each area that reaches the cell, with whether the cell's middle is inside it; then
-// those areas' edges near the cell; then the pieces of copper near it. A place is inside an
-// area where its cell's middle is and the line from there to it crosses the area's edge an
-// even number of times. The list is gone through once. Nothing of the fill is worked out
-// beforehand; islands are not told apart. A fill is drawn in its own box, not the board's.
-const filling = () => `
-struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f }
+// A board's copper (lib/circuit_page.ml), drawn as it is in the board: each layer a flat
+// sheet at its own height inside a board that is seen into, and a via a tube through it.
+// One rectangle is drawn, the face of the board that is seen. Each pixel's line of sight
+// is bent as it goes into the board, as glass bends it, and is followed down through the
+// layers: where it crosses a layer's height, that layer is asked what is there, its
+// copper and its fills, and what is found is laid under what was found before it, the
+// deeper the fainter. So the layers move against each other as the board is turned.
+// Between two layers the line may meet a via's tube, which hides what is beyond it.
+//
+// A layer is asked through the grid the kernel sends. A cell's list, for the layer: first
+// each area that reaches the cell, with whether the cell's middle is inside it; then
+// those areas' edges near the cell; then the pieces of copper near it. A place is inside
+// an area where its cell's middle is and the line from there to it crosses the area's edge
+// an even number of times. A fill is worked out there by the kernel's rule (Circuit_pour):
+// in the board, as far from its edge as the fill keeps; in its own area, out of those kept
+// free; as far from copper of other nets as its clearance; and round a pad it relieves a
+// ring left clear but for the spokes. Nothing of a fill is worked out beforehand; its
+// pieces that reach nothing are not told apart.
+const stacking = () => `
+struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f, hides: vec4f }
 @group(1) @binding(0) var<uniform> board: Board;
-@group(1) @binding(1) var<storage, read> fills: array<vec4f>;      // four a fill: net, layer, clearance, margin; gap, spoke, area, -; colour; the box it is drawn in
+@group(1) @binding(1) var<storage, read> fills: array<vec4f>;      // four a fill: net, layer, clearance, margin; gap, spoke, area, whether it is copper of an area; colour; its box
 @group(1) @binding(2) var<storage, read> pieces: array<vec4f>;     // four a piece, as the copper's instances
 @group(1) @binding(3) var<storage, read> spans: array<vec4f>;      // two an edge: kind, area, then a line's ends or an arc's middle, radius, start, sweep
-@group(1) @binding(4) var<storage, read> starts: array<u32>;       // each cell's first item
+@group(1) @binding(4) var<storage, read> starts: array<u32>;       // each cell's first item, a layer's cells after the one before's
 @group(1) @binding(5) var<storage, read> items: array<u32>;        // a piece; an edge (1 << 30); an area, its cell's middle out (2 << 30) or in (3 << 30)
 @group(1) @binding(6) var<storage, read> areas: array<vec4u>;      // what an area is (0 the board, 1 a fill's own, 2 kept free, 3 copper), its layers, and its net and one (none: 0)
 @group(1) @binding(7) var<storage, read> relieved: array<u32>;     // a piece that is a pad its net's fills relieve
 struct Grid { at: vec4f, more: vec4f }
 @group(1) @binding(8) var<uniform> grid: Grid;                     // the grid's corner, a cell's side, cells across; cells up
-struct Filled { @builtin(position) position: vec4f, @location(0) w: vec2f, @location(1) @interpolate(flat) fill: u32, @location(2) world: vec3f }
-@vertex fn fill_vertex(@builtin(vertex_index) id: u32, @builtin(instance_index) fill: u32) -> Filled {
+struct Look { a: vec4f, b: vec4f, box: vec4f }
+@group(1) @binding(9) var<uniform> look: Look;                     // how much fainter a layer deeper, how solid a fill, how dark a shadow, how much the board bends light; the one layer shown (-1: all), layers, the height of the face seen, how far apart the layers are drawn; the board's box
+@group(1) @binding(10) var<storage, read> of_layer: array<u32>;    // nine numbers, where each layer's fills start in what follows and where the last's end; then the fills, a layer after another
+struct Stacked { @builtin(position) position: vec4f, @location(0) w: vec2f, @location(1) world: vec3f }
+@vertex fn stack_vertex(@builtin(vertex_index) id: u32) -> Stacked {
   var cx = array<f32, 6>(0., 1., 0., 0., 1., 1.);
   var cy = array<f32, 6>(0., 0., 1., 1., 0., 1.);
-  let box = fills[4u * fill + 3u];
-  let w = vec2f(mix(box.x, box.z, cx[id]), mix(box.y, box.w, cy[id]));
-  let layer = i32(fills[4u * fill].y);
-  let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * board.heights[layer / 4][layer % 4];
-  return Filled(u.project * vec4f(world + normalize(u.eye.xyz - world) * 1.5 * u.depth.x, 1.0), w, fill, world);
+  let w = vec2f(mix(look.box.x, look.box.z, cx[id]), mix(look.box.y, look.box.w, cy[id]));
+  // The rectangle is drawn a little off the face, straight out from it, so that it is in front of the board's own
+  // surface from every side: that surface is found to within u.depth.x of where it is, which along a line of
+  // sight nearly flat to the face is many times as much. (Lifted towards the eye instead, it was behind the
+  // surface in patches wherever the board was seen at more than some 45 degrees.) The fragment goes on from the
+  // rectangle to the face along its line of sight, so nothing is moved by this.
+  let out = select(-1., 1., look.b.z > -1e-6) * 2.5 * u.depth.x;
+  let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * (look.b.z + out);
+  return Stacked(u.project * vec4f(world, 1.0), w, world);
 }
 ${coppering.slice(coppering.indexOf('// how far inside a shape'), coppering.indexOf('@fragment fn copper_fragment'))}
 // how many times the way start p to q crosses an edge
@@ -368,8 +407,8 @@ fn from_edge(p: vec2f, s0: vec4f, s1: vec4f) -> f32 {
   let e2 = c + r * vec2f(cos(start + sweep), sin(start + sweep));
   return min(distance(p, e1), distance(p, e2));
 }
-// whether a place is on a spoke of a pad's relief
-fn on_spoke(p: vec2f, a: vec4f, b: vec4f, gap: f32, spoke: f32) -> bool {
+// how far a place is from the spokes of a pad's relief, below zero on one
+fn from_spokes(p: vec2f, a: vec4f, b: vec4f, gap: f32, spoke: f32) -> f32 {
   let kind = b.z - 10. * floor(b.z / 10. + 0.01);
   var c = a.xy; var ux = vec2f(1., 0.); var half = vec2f(b.x, b.x);
   if (kind < 0.5) {
@@ -381,75 +420,191 @@ fn on_spoke(p: vec2f, a: vec4f, b: vec4f, gap: f32, spoke: f32) -> bool {
     ux = vec2f(cos(b.y), sin(b.y)); half = a.zw;
   }
   let uy = vec2f(-ux.y, ux.x);
+  var least = 1e9;
   for (var j = 0; j < 4; j++) {
     var dir = ux; var reach = half.x + gap;
     if (j % 2 == 1) { dir = uy; reach = half.y + gap; }
     if (j >= 2) { dir = -dir; }
     let h = clamp(dot(p - c, dir), 0., reach);
-    if (length(p - c - dir * h) < 0.5 * spoke) { return true; }
+    least = min(least, length(p - c - dir * h) - 0.5 * spoke);
   }
-  return false;
+  return least;
 }
-@fragment fn fill_fragment(in: Filled) -> @location(0) vec4f {
-  if (beyond(in.world)) { discard; }
-  let f0 = fills[4u * in.fill]; let f1 = fills[4u * in.fill + 1u]; let f2 = fills[4u * in.fill + 2u];
-  let net = f0.x; let layer = u32(f0.y); let clearance = f0.z; let margin = f0.w;
-  let gap = f1.x; let spoke = f1.y; let own = i32(f1.z);
-  let alone = f1.w > 0.5;      // copper of an area of its own, an electrode: that area, and nothing taken from it
-  let at = floor((in.w - grid.at.xy) / grid.at.z);
+// how much of a pixel a shape covers, by how far the pixel's middle is from its edge
+fn cover(d: f32, px: f32) -> f32 { return clamp(0.5 - d / px, 0., 1.); }
+// a cell's first item and the one after its last, and its middle: of the layer's cells, the one a place is in
+struct Cell { first: u32, last: u32, middle: vec2f }
+fn cell_at(layer: u32, p: vec2f) -> Cell {
+  let at = floor((p - grid.at.xy) / grid.at.z);
   let across = u32(grid.at.w); let rows = u32(grid.more.x);
-  if (f2.w < 0. || at.x < 0. || at.y < 0. || u32(at.x) >= across || u32(at.y) >= rows) { discard; }
-  let cell = u32(f2.w) + u32(at.y) * across + u32(at.x);
-  let m = grid.at.xy + (at + 0.5) * grid.at.z;
-  let i0 = starts[cell]; let i1 = starts[cell + 1u];
-  var in_board = false; var in_own = own < 0; var edge = 1e9;
-  var keeps: array<u32, 4>; var kept: array<u32, 4>; var nkeep = 0u;    // the areas kept free here, and whether the place is in each
-  var near = false;                                                      // nearer copper of another net that is an area than the fill may be
-  var k = i0;
-  for (; k < i1; k++) {
+  if (at.x < 0. || at.y < 0. || u32(at.x) >= across || u32(at.y) >= rows) { return Cell(0u, 0u, p); }
+  let cell = layer * across * rows + u32(at.y) * across + u32(at.x);
+  return Cell(starts[cell], starts[cell + 1u], grid.at.xy + (at + 0.5) * grid.at.z);
+}
+// What a layer has at a place: whether the board is there at all; how much copper, its colour and whether it
+// is bare of the mask; how much fill and its colour; the nearest hole, how far its edge, its middle, its radius;
+// and where the way to the place from where the line of sight crossed the layer before (q) first meets a via's
+// tube from outside: how far along (2: nowhere), and which way the tube faces there. A tube across that way is
+// among the holes near the place: the way is shorter than they are listed from.
+struct Sheet { here: bool, copper: f32, colour: vec3f, bare: f32, fill: f32, tint: vec3f, hole: f32, middle: vec2f, radius: f32, tube: f32, facing: vec2f }
+// [whole]: its fills too; without, only its copper, for the shadow it throws.
+fn sheet(layer: u32, p: vec2f, px: f32, q: vec2f, whole: bool) -> Sheet {
+  var s = Sheet(false, 0., vec3f(0.), 0., 0., vec3f(0.), 1e9, vec2f(0.), 0., 2., vec2f(0.));
+  let e = p - q; let A = dot(e, e);
+  let c = cell_at(layer, p);
+  // the areas that reach the cell: which, whether the place is in each, and how far it is from each one's edge
+  var ids: array<u32, 8>; var ins: array<u32, 8>; var far: array<f32, 8>; var n = 0u;
+  var in_board = false; var edge = 1e9;
+  var k = c.first;
+  for (; k < c.last; k++) {
     let v = items[k]; let t = v >> 30u; let id = v & 0x3fffffffu;
     if (t >= 2u) {
       if (id == 0u) { in_board = t == 3u; }
-      else if (i32(id) == own) { in_own = t == 3u; }
-      // what the fill is kept out of: an area kept free on its layer, and copper of another net that is an area
-      else if (!alone && ((areas[id].y >> layer) & 1u) == 1u && nkeep < 4u && (areas[id].x == 2u || (areas[id].x == 3u && i32(areas[id].z) - 1 != i32(net)))) {
-        keeps[nkeep] = id; kept[nkeep] = t - 2u; nkeep++;
-      }
+      else if (n < 8u) { ids[n] = id; ins[n] = t - 2u; far[n] = 1e9; n++; }
     } else if (t == 1u) {
       let s0 = spans[2u * id]; let s1 = spans[2u * id + 1u]; let a = u32(s0.y);
-      if (a == 0u) {
-        if (!alone) {
-          if ((crossings(m, in.w, s0, s1) & 1u) == 1u) { in_board = !in_board; }
-          edge = min(edge, from_edge(in.w, s0, s1));
-        }
-      } else if (i32(a) == own) {
-        if ((crossings(m, in.w, s0, s1) & 1u) == 1u) { in_own = !in_own; }
-      } else {
-        for (var j = 0u; j < nkeep; j++) { if (keeps[j] == a) { kept[j] = kept[j] ^ (crossings(m, in.w, s0, s1) & 1u); } }
-        // and as far from the edge of such copper as from any other
-        let what = areas[a];
-        if (!alone && what.x == 3u && ((what.y >> layer) & 1u) == 1u && i32(what.z) - 1 != i32(net) && from_edge(in.w, s0, s1) < clearance) { near = true; }
-      }
+      let odd = crossings(c.middle, p, s0, s1) & 1u; let d = from_edge(p, s0, s1);
+      if (a == 0u) { if (odd == 1u) { in_board = !in_board; } edge = min(edge, d); }
+      else { for (var j = 0u; j < n; j++) { if (ids[j] == a) { ins[j] = ins[j] ^ odd; far[j] = min(far[j], d); } } }
     } else { break; }
   }
-  if (!in_own) { discard; }
-  if (!alone) {
-    if (!in_board || edge < margin || near) { discard; }
-    for (var j = 0u; j < nkeep; j++) { if (kept[j] == 1u) { discard; } }
-    for (; k < i1; k++) {
-      let i = items[k];
-      let a = pieces[4u * i + 1u]; let b = pieces[4u * i + 2u]; let col = pieces[4u * i + 3u];
-      let d = inside(in.w, a, b);
-      if (col.w != net) { if (d < clearance) { discard; } }
-      else if (relieved[i] == 1u && gap > 0. && d < gap && d > 0. && !on_spoke(in.w, a, b, gap, spoke)) { discard; }
+  s.here = in_board;
+  if (!in_board) { return s; }
+  // the copper nearest: a pad, a trace, a via; and the nearest hole
+  let first = k;
+  var nearest = 1e9;
+  for (; k < c.last; k++) {
+    let i = items[k];
+    let a = pieces[4u * i + 1u]; let b = pieces[4u * i + 2u]; let col = pieces[4u * i + 3u];
+    let d = inside(p, a, b);
+    if (col.w < -1.5) {
+      if (d < s.hole) { s.hole = d; s.middle = a.xy; s.radius = b.x; }
+      if (A > 1e-10) {
+        let f = q - a.xy; let B = dot(f, e); let C = dot(f, f) - b.x * b.x;
+        let under = B * B - A * C;
+        if (C > 0. && under > 0.) { let t = (-B - sqrt(under)) / A; if (t > 0. && t < min(s.tube, 1.)) { s.tube = t; s.facing = (f + t * e) / b.x; } }
+      }
+      continue;
     }
+    if (d < nearest) { nearest = d; s.colour = col.rgb; s.bare = f32(i32(floor(b.z / 10. + 0.01)) == 1); }
   }
-  var colour = f2.rgb;
-  if (u.chosen.w == 0) {
-    colour = vec3f(0.84, 0.66, 0.30);
-    if (board.coat.w > 0.) { colour = mix(board.coat.rgb, vec3f(1.0, 0.9, 0.6), 0.22); }
+  s.copper = cover(nearest, px);
+  // the layer's fills
+  for (var q = of_layer[layer]; q < of_layer[layer + 1u]; q++) {
+    let fill = of_layer[q];
+    let f0 = fills[4u * fill]; let f1 = fills[4u * fill + 1u]; let f2 = fills[4u * fill + 2u]; let box = fills[4u * fill + 3u];
+    if (p.x < box.x - px || p.y < box.y - px || p.x > box.z + px || p.y > box.w + px) { continue; }
+    let net = f0.x; let clearance = f0.z; let margin = f0.w; let gap = f1.x; let spoke = f1.y; let own = i32(f1.z);
+    var d = -1e9;
+    if (own >= 0) {
+      // its own area: one that does not reach the cell is not here
+      var found = false;
+      for (var j = 0u; j < n; j++) { if (i32(ids[j]) == own) { found = true; d = select(far[j], -far[j], ins[j] == 1u); } }
+      if (!found) { continue; }
+    }
+    if (f1.w > 0.5) {
+      // copper of an area of its own, an electrode: copper like the rest
+      let has = cover(d, px);
+      if (has > s.copper) { s.copper = has; s.colour = f2.rgb; s.bare = 0.; }
+      continue;
+    }
+    if (!whole) { continue; }
+    d = max(d, margin - edge);
+    for (var j = 0u; j < n; j++) {
+      let what = areas[ids[j]];
+      if (i32(ids[j]) == own || ((what.y >> layer) & 1u) == 0u) { continue; }
+      let off = select(far[j], -far[j], ins[j] == 1u);
+      if (what.x == 2u) { d = max(d, -off); }
+      else if (what.x == 3u && i32(what.z) - 1 != i32(net)) { d = max(d, clearance - off); }
+    }
+    if (d < px) {
+      for (var r = first; r < c.last; r++) {
+        let i = items[r];
+        let a = pieces[4u * i + 1u]; let b = pieces[4u * i + 2u]; let col = pieces[4u * i + 3u];
+        let off = inside(p, a, b);
+        if (col.w != net) { d = max(d, clearance - off); }
+        else if (relieved[i] == 1u && gap > 0.) { d = max(d, min(gap - off, from_spokes(p, a, b, gap, spoke))); }
+      }
+    }
+    let has = cover(d, px);
+    if (has > s.fill) { s.fill = has; s.tint = f2.rgb; }
   }
-  return vec4f(colour, 1.0);
+  return s;
+}
+@fragment fn stack_fragment(in: Stacked) -> @location(0) vec4f {
+  // how much of the board a pixel is across, here
+  let px = max(max(length(vec2f(dpdx(in.w.x), dpdy(in.w.x))), length(vec2f(dpdx(in.w.y), dpdy(in.w.y)))), 1e-6);
+  if (beyond(in.world) || sheer(in.position, board.hides.x)) { discard; }
+  let layers = u32(look.b.y); let face = look.b.z;
+  // the line of sight in the board's own frame, bent as it goes in
+  let rd = normalize(in.world - u.eye.xyz);
+  let seen = vec3f(dot(rd, board.x.xyz), dot(rd, board.y.xyz), dot(rd, board.z.xyz));
+  let front = seen.z < 0.;
+  let way = refract(seen, vec3f(0., 0., select(-1., 1., front)), 1. / look.a.w);
+  // where the line of sight meets the face itself, from the rectangle a little off it
+  let entry = in.w + seen.xy * (2.5 * u.depth.x / max(abs(seen.z), 0.02));
+  let nets = u.chosen.w != 0;
+  let metal = vec3f(0.84, 0.66, 0.30);
+  var masked = metal;
+  if (board.coat.w > 0.) { masked = mix(board.coat.rgb, vec3f(1.0, 0.9, 0.6), 0.22); }
+  // the light comes from the side the board is seen from, a little aslant, and is bent going in as the sight is
+  let light = refract(normalize(vec3f(0.45, -0.6, select(1., -1., front))), vec3f(0., 0., select(-1., 1., front)), 1. / look.a.w);
+  var colour = vec3f(0.); var alpha = 0.; var left = 1.; var weight = 1.;
+  var before = entry; var above = 0u; var higher = 0.;
+  for (var step = 0u; step < layers; step++) {
+    let layer = select(layers - 1u - step, step, front);
+    let down = (board.heights[layer / 4u][layer % 4u] - face) * look.b.w;
+    let p = entry + way.xy * (down / way.z);
+    let s = sheet(layer, p, px, before, true);
+    if (step == 0u) {
+      if (!s.here) { discard; }
+      if (s.hole < 0.) {
+        // a hole of a millimetre or more is cut in the board itself; a smaller one, a via's, is looked into:
+        // its wall where the line of sight meets it before the far face, else what is beyond, dark
+        if (s.radius >= 0.5) { discard; }
+        let f = p - s.middle; let A = dot(way.xy, way.xy); let B = dot(f, way.xy); let C = dot(f, f) - s.radius * s.radius;
+        var wall = vec3f(0.03);
+        if (A > 1e-12) {
+          let out = (-B + sqrt(max(B * B - A * C, 0.))) / A;
+          let deep = out * abs(way.z) / max(abs(board.heights[(layers - 1u) / 4u][(layers - 1u) % 4u]) * look.b.w, 1e-6);
+          if (deep < 1.) { wall = metal * (0.5 - 0.35 * deep); }
+        }
+        return vec4f(wall, 1.);
+      }
+    } else {
+      // the line has left the board by its side, or by a hole in it
+      if (!s.here) { break; }
+      // a via's tube across the way from the layer before to this one hides what is beyond it
+      if (s.tube < 1.5) {
+        let towards = -way.xy / max(length(way.xy), 1e-9);
+        let lit = 0.45 + 0.55 * max(dot(s.facing, towards), 0.);
+        colour += left * weight * metal * lit; alpha += left * weight; left = 0.;
+        break;
+      }
+    }
+    before = p;
+    if (look.b.x < 0. || u32(look.b.x) == layer) {
+      // its fill, part solid, then its copper over that
+      var tint = s.tint; var c = s.colour;
+      if (!nets) { tint = masked; c = masked; if (s.bare > 0.5) { c = metal; } }
+      // in the shadow of the copper of the layer over it: what the light crosses there on its way down to here
+      if (step > 0u && look.a.z > 0. && look.b.x < 0. && (s.copper > 0. || s.fill > 0.)) {
+        let from_light = p - light.xy * (abs(down - higher) / max(abs(light.z), 1e-6));
+        let dim = 1. - look.a.z * sheet(above, from_light, px + 0.08, from_light, false).copper;
+        tint *= dim; c *= dim;
+      }
+      let fill = s.fill * look.a.y * (1. - s.copper);
+      colour += left * weight * fill * tint; alpha += left * weight * fill; left *= 1. - fill;
+      colour += left * weight * s.copper * c; alpha += left * weight * s.copper; left *= 1. - s.copper;
+    }
+    if (left < 0.004) { break; }
+    weight *= 1. - look.a.x;
+    above = layer; higher = down;
+  }
+  // with faces not shown the board is as it is made: behind its copper, its mask's colour where it has one
+  if (!nets && board.coat.w > 0.) { colour += left * board.coat.rgb; alpha += left; }
+  if (alpha < 0.004) { discard; }
+  return vec4f(colour / alpha, alpha);
 }
 `
 
@@ -467,11 +622,31 @@ struct Uniforms {
   cells: vec4i,                                         // the grid's cells along x, y and z
   chosen: vec4i,                                        // the feature picked out, the last feature made in it, the face picked out (-1: none), whether faces are shown
   project: mat4x4f,                                     // the world to the picture, for what is drawn over the model
-  line: vec4f,                                          // lines and dots: how far they are lifted towards the eye, device pixels a pixel; and whether any body is switched off
+  line: vec4f,                                          // lines and dots: how far they are lifted towards the eye, device pixels a pixel; whether any body is switched off; and how much the parts hide of what is behind them (1: all)
   cut: vec4f,                                           // the cut: a plane's normal and how far along it; what is beyond is left out. Nothing: no cut
   off: array<vec4u, 8>,                                 // the model's bodies that are switched off, a bit each (lib/joined.ml)
+  through: array<vec4u, 128>,                           // and those seen through: sixteen times as many bits, the bodies a pixel of each kind leaves out (level)
 }
 @group(0) @binding(0) var<uniform> u: Uniforms;
+// Seeing through a thing. A thing that hides only some of what is behind it (a feature's knob in the list, the
+// parts' beside Assets) is left out of a share of the pixels, in a fine pattern four pixels by four: what is behind
+// is drawn there as if the thing were not. So nothing need be drawn in any order, a thing seen through hides
+// another seen through as it should, and it is the same for a solid that is marched, a mesh, a board. As Rein's
+// view of the product does it (assembly/view/view.html, sheer).
+// A pixel's kind: from 1/32 to 31/32, in sixteen steps. A thing that hides that much or less is left out there.
+fn level(at: vec4f) -> f32 {
+  var m = array<f32, 16>(0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
+  let c = vec2u(at.xy) % 4u;
+  return (m[c.y * 4u + c.x] + 0.5) / 16.0;
+}
+fn sheer(at: vec4f, hides: f32) -> bool { return hides < 1.0 && level(at) >= hides; }
+// The bodies the model is read without at a pixel (lib/joined.ml, switch): those switched off, and those seen
+// through that this pixel leaves out. Set before the model is read.
+var<private> shut: array<vec4u, 8>;
+fn shutting(at: vec4f) {
+  let kind = u32(level(at) * 16.0);
+  for (var i = 0u; i < 8u; i++) { shut[i] = u.off[i] | u.through[8u * kind + i]; }
+}
 @group(0) @binding(2) var paint: texture_2d<f32>;  // the colour of each feature that has one, by its number, in a row
 // Whether a point is beyond the cut, and so left out of the picture.
 fn beyond(p: vec3f) -> bool { return dot(u.cut.xyz, p) - u.cut.w > 4.0 * u.depth.x; }
@@ -557,6 +732,7 @@ fn stride(q: vec3f, rd: vec3f, d: f32) -> f32 {
   return min(far, max(min(to.x, min(to.y, to.z)), 0.0) + 2.0 * u.depth.x);
 }
 @fragment fn marched(@builtin(position) at: vec4f) -> Seen {
+  shutting(at);
   let uv = vec2f(2.0 * at.x - u.size.x, u.size.y - 2.0 * at.y) / u.size.y;
   let ro = u.eye.xyz;
   let rd = normalize(u.forward.xyz + u.size.z * (uv.x * u.right.xyz + uv.y * u.up.xyz));
@@ -604,6 +780,7 @@ fn stride(q: vec3f, rd: vec3f, d: f32) -> f32 {
 // The picture from hits found another way (reached): the model is evaluated once a
 // pixel, at the hit, for the face.
 @fragment fn faced(@builtin(position) at: vec4f) -> Seen {
+  shutting(at);
   let r = reached(at);
   if (!r.hit) { return Seen(vec4f(u.back.xyz, 1.0), 1.0); }
   // the solid cut open, with faces shown, is grey whatever it is of
@@ -664,7 +841,7 @@ fn reached(at: vec4f) -> Reached {
 // the model's one compiled shader, which says the face (faced).
 const boxing = `
 struct Body { tint: vec4f, x: vec4f, y: vec4f, z: vec4f, o: vec4f }
-@group(1) @binding(0) var<uniform> body: Body;  // the body whose boxes are drawn: its colour, and the frame its regions are in
+@group(1) @binding(0) var<uniform> body: Body;  // the body whose boxes are drawn: its colour and how much it hides (1: all), and the frame its regions are in
 // A place of the world in the body's frame, and a direction.
 fn turned(d: vec3f) -> vec3f { return vec3f(dot(body.x.xyz, d), dot(body.y.xyz, d), dot(body.z.xyz, d)); }
 fn within(q: vec3f) -> vec3f { return turned(q - body.o.xyz); }
@@ -741,9 +918,11 @@ fn cross_box(in: Box) -> Crossed {
 }
 struct Found { @location(0) hit: vec4f, @location(1) tint: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn boxed(in: Box) -> Found {
+  // a body that is seen through (body.tint.w: how much it hides) is not here at the pixels it leaves out
+  if (sheer(in.position, body.tint.w)) { discard; }
   let o = cross_box(in);
   if (!o.hit) { discard; }
-  return Found(vec4f(o.normal, o.along), body.tint, deep(o.at));
+  return Found(vec4f(o.normal, o.along), vec4f(body.tint.rgb, 1.0), deep(o.at));
 }
 `
 
@@ -784,18 +963,30 @@ fn placed(p: vec3f) -> vec4f { return u.project * vec4f(p + normalize(u.eye.xyz 
 // put where its frame is. Drawn after the model, by depth: either hides the other. One
 // has its colour, or where its code gives none a sand that no face of a model has.
 const placing = `
-struct Placed { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f }
-@vertex fn asset_vertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) x: vec3f, @location(3) y: vec3f, @location(4) z: vec3f, @location(5) o: vec3f, @location(6) colour: vec3f) -> Placed {
+// what is drawn from triangles, each where its frame puts it: of a colour, and hiding so much of what is behind it (colour.a: 1 all)
+struct Placed { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) @interpolate(flat) colour: vec4f }
+@vertex fn asset_vertex(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) x: vec3f, @location(3) y: vec3f, @location(4) z: vec3f, @location(5) o: vec3f, @location(6) colour: vec4f) -> Placed {
   let world = o + x * p.x + y * p.y + z * p.z;
   return Placed(u.project * vec4f(world, 1.0), world, x * n.x + y * n.y + z * n.z, colour);
 }
-@fragment fn asset_fragment(in: Placed) -> @location(0) vec4f {
+fn lit_part(in: Placed) -> vec4f {
   if (beyond(in.world)) { discard; }
   let rd = normalize(in.world - u.eye.xyz);
   var n = normalize(in.normal);
   if (dot(n, rd) > 0.0) { n = -n; }
   let light = 0.38 + 0.62 * max(dot(n, normalize(-rd + 0.45 * u.up.xyz - 0.3 * u.right.xyz)), 0.0);
-  return vec4f(in.colour * light, 1.0);
+  return vec4f(in.colour.rgb * light, 1.0);
+}
+// a body drawn as a mesh
+@fragment fn asset_fragment(in: Placed) -> @location(0) vec4f {
+  if (sheer(in.position, in.colour.a)) { discard; }
+  return lit_part(in);
+}
+// a part: what the model shows from outside, and a board's parts; seen through as far as its feature is, and
+// as all the parts are set to be (u.line.w)
+@fragment fn part_fragment(in: Placed) -> @location(0) vec4f {
+  if (sheer(in.position, in.colour.a * u.line.w)) { discard; }
+  return lit_part(in);
 }
 `
 
@@ -808,18 +999,22 @@ struct Placed { @builtin(position) position: vec4f, @location(0) world: vec3f, @
 // is on the front face and the back's on the back; the layers between are inside the
 // board, and are seen when the board is hidden.
 const coppering = `
-struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f }  // its frame in the model, each layer's height in it, and its mask's colour (w: whether it has one)
+struct Board { x: vec4f, y: vec4f, z: vec4f, o: vec4f, heights: array<vec4f, 2>, coat: vec4f, hides: vec4f }  // its frame in the model, each layer's height in it, its mask's colour (w: whether it has one), and how much it hides (x; 1: all)
 @group(1) @binding(0) var<uniform> board: Board;
 struct Laid { @builtin(position) position: vec4f, @location(0) w: vec2f, @location(1) @interpolate(flat) a: vec4f, @location(2) @interpolate(flat) b: vec4f,
               @location(3) @interpolate(flat) col: vec4f, @location(4) world: vec3f }
 @vertex fn copper_vertex(@builtin(vertex_index) id: u32, @location(0) box: vec4f, @location(1) a: vec4f, @location(2) b: vec4f, @location(3) col: vec4f) -> Laid {
   var cx = array<f32, 6>(0., 1., 0., 0., 1., 1.);
   var cy = array<f32, 6>(0., 0., 1., 1., 0., 1.);
-  let room = 0.03;
-  let w = vec2f(mix(box.x - room, box.z + room, cx[id]), mix(box.y - room, box.w + room, cy[id]));
+  // Drawn a little off its face, straight out from it, and further than the board's copper is (stacking): in
+  // front of both from every side. The fragment goes on to the face along its line of sight, so the rectangle
+  // is wider than the piece by as far as that can be at a flat angle.
   let layer = i32(b.w);
-  let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * board.heights[layer / 4][layer % 4];
-  return Laid(u.project * vec4f(world + normalize(u.eye.xyz - world) * 2.5 * u.depth.x, 1.0), w, a, b, col, world);
+  let out = select(-1., 1., layer == 0) * 3.5 * u.depth.x;
+  let room = 0.03 + 4. * abs(out);
+  let w = vec2f(mix(box.x - room, box.z + room, cx[id]), mix(box.y - room, box.w + room, cy[id]));
+  let world = board.o.xyz + board.x.xyz * w.x + board.y.xyz * w.y + board.z.xyz * (board.heights[layer / 4][layer % 4] + out);
+  return Laid(u.project * vec4f(world, 1.0), w, a, b, col, world);
 }
 // how far inside a shape a point is (below zero): b.z says which shape, in its units (its tens say what the piece is)
 fn inside(p: vec2f, a: vec4f, c: vec4f) -> f32 {
@@ -848,8 +1043,12 @@ fn inside(p: vec2f, a: vec4f, c: vec4f) -> f32 {
 @fragment fn copper_fragment(in: Laid) -> @location(0) vec4f {
   // how much of the board a pixel is across, here: the place on the board changes by this from one pixel to the next
   let across = max(length(vec2f(dpdx(in.w.x), dpdy(in.w.x))), length(vec2f(dpdx(in.w.y), dpdy(in.w.y))));
-  let full = clamp(0.5 - inside(in.w, in.a, in.b) / max(across, 1e-6), 0., 1.);
-  if (full <= 0. || beyond(in.world)) { discard; }
+  // where the line of sight meets the face itself, from the rectangle a little off it
+  let rd = normalize(in.world - u.eye.xyz);
+  let seen = vec3f(dot(rd, board.x.xyz), dot(rd, board.y.xyz), dot(rd, board.z.xyz));
+  let at = in.w + seen.xy * (3.5 * u.depth.x / max(abs(seen.z), 0.02));
+  let full = clamp(0.5 - inside(at, in.a, in.b) / max(across, 1e-6), 0., 1.);
+  if (full <= 0. || beyond(in.world) || sheer(in.position, board.hides.x)) { discard; }
   var colour = in.col.rgb;
   // what the piece is: copper under the mask (0), copper bare at a pad (1), the mask open on the board itself (2), silkscreen (3)
   let what = i32(floor(in.b.z / 10. + 0.01));
@@ -905,10 +1104,10 @@ let nothing, unpainted
 const plainly = () => plainly.made ??= device.createBindGroup({ layout: bound, entries: [{ binding: 0, resource: { buffer: uniforms } }, { binding: 1, resource: nothing }, { binding: 2, resource: unpainted }] })
 // the assets' pipeline, and each mesh the page has been given, by its number: its
 // vertices and corners on the graphics card. A mesh is asked for once.
-let mounted
+let mounted, parted   // what is drawn from triangles: a body as a mesh; and a part, which may be seen through
 const meshes = new Map()
 // the copper's pipeline, and what a board's own numbers are bound through
-let coppered, onBoard, filled, onFill
+let coppered, onBoard, stacked, onStack
 // a cube from nothing to one along each axis, as a mesh: a part's body is one of it, its
 // three edges and its corner the instance's frame (the assets' pipeline draws it)
 const cube = () => cube.made ??= (() => {
@@ -937,7 +1136,7 @@ async function graphics() {
   bound = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'uint' } },
     { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   layout = device.createPipelineLayout({ bindGroupLayouts: [bound] })
-  uniforms = device.createBuffer({ size: 416, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  uniforms = device.createBuffer({ size: 2464, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   hits = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } }, { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} }] })
   relayed = device.createPipelineLayout({ bindGroupLayouts: [bound, hits] })
   ofBody = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { hasDynamicOffset: true, minBindingSize: 80 } }] })
@@ -964,8 +1163,14 @@ async function graphics() {
   })
   const assets = device.createShaderModule({ code: shared + placing })
   const threes = (first, count, stepMode) => ({ stepMode, arrayStride: 12 * count, attributes: Array.from({ length: count }, (_, i) => ({ shaderLocation: first + i, offset: 12 * i, format: 'float32x3' })) })
+  // where a thing drawn from triangles is, sixteen numbers: its frame's three axes and origin, then its colour and how much it hides
+  const each = { stepMode: 'instance', arrayStride: 64, attributes: [...[0, 1, 2, 3].map(i => ({ shaderLocation: 2 + i, offset: 12 * i, format: 'float32x3' })), { shaderLocation: 6, offset: 48, format: 'float32x4' }] }
   mounted = device.createRenderPipeline({
-    layout, vertex: { module: assets, entryPoint: 'asset_vertex', buffers: [threes(0, 2, 'vertex'), threes(2, 5, 'instance')] }, fragment: { module: assets, entryPoint: 'asset_fragment', targets: [{ format }] },
+    layout, vertex: { module: assets, entryPoint: 'asset_vertex', buffers: [threes(0, 2, 'vertex'), each] }, fragment: { module: assets, entryPoint: 'asset_fragment', targets: [{ format }] },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
+  })
+  parted = device.createRenderPipeline({
+    layout, vertex: { module: assets, entryPoint: 'asset_vertex', buffers: [threes(0, 2, 'vertex'), each] }, fragment: { module: assets, entryPoint: 'part_fragment', targets: [{ format }] },
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'less' },
   })
   onBoard = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }] })
@@ -977,15 +1182,17 @@ async function graphics() {
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
   })
   const storage = (stages) => ({ visibility: stages, buffer: { type: 'read-only-storage' } })
-  onFill = device.createBindGroupLayout({ entries: [
+  onStack = device.createBindGroupLayout({ entries: [
     { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
     { binding: 1, ...storage(GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) }, { binding: 2, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 3, ...storage(GPUShaderStage.FRAGMENT) },
     { binding: 4, ...storage(GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT) }, { binding: 5, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 6, ...storage(GPUShaderStage.FRAGMENT) },
-    { binding: 7, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 8, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} } ] })
-  const fillsModule = device.createShaderModule({ code: shared + filling() })
-  filled = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bound, onFill] }),
-    vertex: { module: fillsModule, entryPoint: 'fill_vertex' }, fragment: { module: fillsModule, entryPoint: 'fill_fragment', targets: [{ format, blend }] },
+    { binding: 7, ...storage(GPUShaderStage.FRAGMENT) }, { binding: 8, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+    { binding: 9, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} }, { binding: 10, ...storage(GPUShaderStage.FRAGMENT) } ] })
+  const stackModule = device.createShaderModule({ code: shared + stacking() })
+  stackModule.getCompilationInfo().then(info => info.messages.filter(m => m.type == 'error').forEach(m => console.error('the board\'s shader', m.lineNum, m.message)))
+  stacked = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [bound, onStack] }),
+    vertex: { module: stackModule, entryPoint: 'stack_vertex' }, fragment: { module: stackModule, entryPoint: 'stack_fragment', targets: [{ format, blend }] },
     depthStencil: { format: 'depth32float', depthWriteEnabled: false, depthCompare: 'less-equal' },
   })
   lines.pipelines = pipelines('line', [3, 3, 4, 1])
@@ -1096,8 +1303,9 @@ function carried(data) {
 // Asked for once a model.
 const solidified = m => m.solidifying ??= (async () => {
   // where each body is and its colour, as an asset's instance is told: its frame, the world's own unless it is a copy
-  m.tints = device.createBuffer({ size: Math.max(60, 60 * m.bodies.length), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-  device.queue.writeBuffer(m.tints, 0, new Float32Array(m.bodies.flatMap(b => [...b.frame.x, ...b.frame.y, ...b.frame.z, ...b.frame.o, ...b.colour])))
+  m.tints = device.createBuffer({ size: Math.max(64, 64 * m.bodies.length), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+  device.queue.writeBuffer(m.tints, 0, new Float32Array(m.bodies.flatMap(b => [...b.frame.x, ...b.frame.y, ...b.frame.z, ...b.frame.o, ...b.colour, 1])))
+  m.dimmed = null
   m.unmeshed = await fetched(m, m.bodies.map(b => b.mesh), solids, async answer => carried(await answer.arrayBuffer()))
 })()
 // What the kernel keeps of a model's bodies (cli/scene.ml), by the numbers [wanted], taken
@@ -1145,13 +1353,16 @@ const meshedOf = m => m.bodies.filter(b => solids.get(b.mesh)).length
 // What a model shows from outside, ready to draw: for each mesh, where every instance of
 // it is and its colour, fifteen numbers each (the frame's three axes, its origin, the colour).
 async function assembled(m, assets) {
+  // by mesh: where each of it is, and the feature each is of
   const by = new Map()
-  for (const a of assets) if (a.mesh) by.set(a.mesh, [...(by.get(a.mesh) ?? []), ...a.x, ...a.y, ...a.z, ...a.o, ...(a.colour ?? [0.84, 0.79, 0.68])])
-  const made = await Promise.all([...by].map(async ([id, frames]) => {
+  for (const a of assets) if (a.mesh) { const of = by.get(a.mesh) ?? by.set(a.mesh, { frames: [], features: [] }).get(a.mesh); of.frames.push(...a.x, ...a.y, ...a.z, ...a.o, ...(a.colour ?? [0.84, 0.79, 0.68]), 1); of.features.push(a.feature) }
+  const made = await Promise.all([...by].map(async ([id, { frames, features }]) => {
     const instances = device.createBuffer({ size: 4 * frames.length, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
-    device.queue.writeBuffer(instances, 0, new Float32Array(frames))
-    return { mesh: await meshed(id), instances, count: frames.length / 15 }
+    const placed = new Float32Array(frames)
+    device.queue.writeBuffer(instances, 0, placed)
+    return { mesh: await meshed(id), instances, count: frames.length / 16, placed, features }
   }))
+  m.dimmed = null
   // in place of those it had, where what is shown of it changed
   m.assets.forEach(a => a.instances.destroy())
   m.assets = made
@@ -1169,7 +1380,9 @@ async function boarded(m, name) {
     m.boards = (await answer.json()).map(b => {
       const all = new Float32Array(Uint8Array.from(atob(b.instances), c => c.charCodeAt(0)).buffer), layers = b.layers.length
       // a hole of a millimetre or more is cut in the board itself (Circuit.Board.solid), and is not drawn over it
-      const cut = i => all[i + 15] == -2 && all[i + 8] >= 0.5
+      // What is drawn piece by piece is what lies over a face: where the mask is open on the board itself, and the
+      // silkscreen. The copper and the holes are drawn through the board, a pixel at a time (stacking).
+      const cut = i => all[i + 10] < 20
       let count = 0
       for (let i = 0; i < all.length; i += 16) if (!cut(i)) count += all[i + 11] < 0 ? layers : 1
       const pieces = new Float32Array(16 * count)
@@ -1191,31 +1404,41 @@ async function boarded(m, name) {
       device.queue.writeBuffer(instances, 0, sorted)
       // the front's copper on the front face, the back's on the back, the others evenly between
       const heights = Array.from({ length: 8 }, (_, l) => (layers > 1 && l < layers ? -b.thickness * l / (layers - 1) : 0))
-      const frame = device.createBuffer({ size: 112, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-      device.queue.writeBuffer(frame, 0, new Float32Array([...b.x, 0, ...b.y, 0, ...b.z, 0, ...b.o, 0, ...heights, ...(b.coat ?? [0, 0, 0]), b.coat ? 1 : 0]))
+      const frame = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(frame, 0, new Float32Array([...b.x, 0, ...b.y, 0, ...b.z, 0, ...b.o, 0, ...heights, ...(b.coat ?? [0, 0, 0]), b.coat ? 1 : 0, 1, 0, 0, 0]))
       // the parts' bodies: each box's edges and corner from the board's frame into the model's
       const boxes = b.bodies ? new Float32Array(Uint8Array.from(atob(b.bodies), c => c.charCodeAt(0)).buffer) : new Float32Array(0)
       const turned = (i, o) => [0, 1, 2].map(k => b.x[k] * boxes[i] + b.y[k] * boxes[i + 1] + b.z[k] * boxes[i + 2] + (o ? b.o[k] : 0))
-      const placed = new Float32Array(boxes.length)
-      for (let i = 0; i < boxes.length; i += 15) placed.set([...turned(i), ...turned(i + 3), ...turned(i + 6), ...turned(i + 9, true), ...boxes.subarray(i + 12, i + 15)], i)
-      const bodies = device.createBuffer({ size: Math.max(60, placed.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
+      const placed = new Float32Array(boxes.length / 15 * 16)
+      for (let i = 0, k = 0; i < boxes.length; i += 15, k += 16) placed.set([...turned(i), ...turned(i + 3), ...turned(i + 6), ...turned(i + 9, true), ...boxes.subarray(i + 12, i + 15), 1], k)
+      const bodies = device.createBuffer({ size: Math.max(64, placed.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(bodies, 0, placed)
-      // its fills, worked out at every pixel from the grid (filling)
-      let fillGroup = null, fillCount = 0
-      if (b.fills?.length) {
+      // its copper, worked out at every pixel from the grid (stacking)
+      let stack = null, look = null, box = null
+      if (b.grid) {
         const words = text => new Uint32Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)
         const floats = text => new Float32Array(Uint8Array.from(atob(text), c => c.charCodeAt(0)).buffer)
         const kept = (data, usage = GPUBufferUsage.STORAGE) => { const x = device.createBuffer({ size: Math.max(16, data.byteLength), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(x, 0, data); return x }
-        fillCount = b.fills.length
-        fillGroup = device.createBindGroup({ layout: onFill, entries: [
+        // each layer's fills: nine numbers, where each layer's start and the last's end, then the fills
+        const of = Array.from({ length: 8 }, (_, l) => b.fills.flatMap((f, k) => (f[1] == l ? [k] : [])))
+        const ofLayer = new Uint32Array(9 + b.fills.length)
+        let at = 9
+        of.forEach((mine, l) => { ofLayer[l] = at; ofLayer.set(mine, at); at += mine.length })
+        ofLayer[8] = at
+        const [lx, ly, side, nx, ny] = b.grid
+        box = [lx, ly, lx + nx * side, ly + ny * side]
+        look = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+        stack = device.createBindGroup({ layout: onStack, entries: [
           { binding: 0, resource: { buffer: frame } }, { binding: 1, resource: { buffer: kept(new Float32Array(b.fills.flat())) } },
           { binding: 2, resource: { buffer: kept(all) } }, { binding: 3, resource: { buffer: kept(floats(b.spans)) } },
           { binding: 4, resource: { buffer: kept(words(b.starts)) } }, { binding: 5, resource: { buffer: kept(words(b.items)) } },
           { binding: 6, resource: { buffer: kept(new Uint32Array(b.areas.flat())) } }, { binding: 7, resource: { buffer: kept(words(b.relieved)) } },
-          { binding: 8, resource: { buffer: kept(new Float32Array([...b.grid.slice(0, 4), b.grid[4], 0, 0, 0]), GPUBufferUsage.UNIFORM) } } ] })
+          { binding: 8, resource: { buffer: kept(new Float32Array([...b.grid.slice(0, 4), b.grid[4], 0, 0, 0]), GPUBufferUsage.UNIFORM) } },
+          { binding: 9, resource: { buffer: look } }, { binding: 10, resource: { buffer: kept(ofLayer) } } ] })
       }
-      return { name: b.name, feature: b.feature ?? 0, instances, frame, count, runs, layers, o: b.o, z: b.z, heights, thickness: b.thickness, layerNames: b.layers, fillLayers: (b.fills ?? []).map(f => f[1]), bodies, parts: placed.length / 15, fillGroup, fillCount, group: device.createBindGroup({ layout: onBoard, entries: [{ binding: 0, resource: { buffer: frame } }] }) }
+      return { name: b.name, feature: b.feature ?? 0, instances, frame, count, runs, layers, o: b.o, z: b.z, heights, thickness: b.thickness, layerNames: b.layers, bodies, parts: placed.length / 16, boxes: placed, stack, look, box, group: device.createBindGroup({ layout: onBoard, entries: [{ binding: 0, resource: { buffer: frame } }] }) }
     })
+    m.dimmed = null
   } catch { m.boards = [] }
 }
 
@@ -1230,6 +1453,7 @@ const carve = m => m.carving ??= (async () => {
   const tints = new Float32Array(64 * m.bodies.length)
   m.bodies.forEach((b, i) => tints.set([...b.colour, 1, ...b.frame.x, 0, ...b.frame.y, 0, ...b.frame.z, 0, ...b.frame.o, 0], 64 * i))
   device.queue.writeBuffer(m.tinting, 0, tints)
+  m.dimmed = null
   m.bodily = device.createBindGroup({ layout: ofBody, entries: [{ binding: 0, resource: { buffer: m.tinting, size: 80 } }] })
   m.uncut = await fetched(m, m.bodies.map(b => b.regions), cuts, async answer => bodied(await answer.json()), '&regions=1')
   // of the pipelines kept, the longest unused go: some two models' worth stay
@@ -1373,15 +1597,63 @@ function plane() {
 }
 
 // The uniforms for a picture w by h of the model in front, with the bodies [off] switched off.
-function uniformed(w, h, back, off) {
-  const p = placed(), f = new Float32Array(104), n = new Int32Array(f.buffer), grid = scene.gates
+function uniformed(w, h, back, off, through) {
+  const p = placed(), f = new Float32Array(616), n = new Int32Array(f.buffer), grid = scene.gates
   f.set(p.eye, 0); f.set(p.forward, 4); f.set(p.right, 8); f.set(p.up, 12)
   f.set(scene.lo, 16); f.set(scene.hi, 20); f.set(back, 24); f.set([...grid.lo, grid.cell], 28)
   f.set([w, h, tanHalf, scene.step], 32); f.set([p.diagonal * 2e-4, p.near, p.far], 36)
   n.set(grid.cells, 40); n.set([feature, last(feature), face, +(faces && !asMesh)], 44)
-  f.set(projection(p, w / h), 48); f.set([p.diagonal * 1.5e-3, density(), +off.some(Boolean)], 64); f.set(plane(), 68)
+  f.set(projection(p, w / h), 48); f.set([p.diagonal * 1.5e-3, density(), +(off.some(Boolean) || through.some(Boolean)), partsHide], 64); f.set(plane(), 68)
   new Uint32Array(f.buffer).set(off, 72)
+  new Uint32Array(f.buffer).set(through, 104)
   return f
+}
+
+// How much a feature hides: its own share and that of every feature it was made in, and the whole model's.
+function hides(id, s = scene) {
+  let share = faint.get(0) ?? 1
+  for (let f = id; f; f = parents(s).get(f) ?? 0) share *= faint.get(f) ?? 1
+  return share
+}
+// How much each body of the model hides: as much as the feature it is, by whichever way down to it hides most.
+const bodiesHide = (s = scene) => s.bodies.map(body => (body.over?.length ? Math.max(...body.over.map(way => (way.length ? Math.min(...way.map(f => hides(f, s))) : hides(0, s)))) : hides(0, s)))
+// The bodies each kind of pixel leaves out (shared, level): a body that hides a share is out at the kinds of
+// that share and under. Sixteen kinds, each the bits of the bodies as the switches have them.
+function through() {
+  const bits = new Uint32Array(512)
+  if (!faint.size || !scene) return bits
+  bodiesHide().forEach((share, b) => { if (share < 1) for (let kind = 0; kind < 16; kind++) if ((kind + 0.5) / 16 >= share) bits[32 * kind + (b >> 5)] |= 1 << (b & 31) })
+  return bits
+}
+// What is kept on the graphics card of how much things hide, put right after a change: each body's share where
+// it is drawn from its regions and where it is drawn as a mesh, each part's, and each board's.
+function dim(m) {
+  m.dimmed = fainted
+  if (!scene || m != model) return
+  const shares = bodiesHide()
+  if (m.tinting) shares.forEach((share, i) => { if (i < m.bodies.length) device.queue.writeBuffer(m.tinting, 256 * i + 12, new Float32Array([share])) })
+  if (m.tints) shares.forEach((share, i) => { if (i < m.bodies.length) device.queue.writeBuffer(m.tints, 64 * i + 60, new Float32Array([share])) })
+  for (const a of m.assets) if (a.placed) { a.features.forEach((f, j) => { a.placed[16 * j + 15] = hides(f) }); device.queue.writeBuffer(a.instances, 0, a.placed) }
+  for (const b of m.boards) {
+    const share = hides(b.feature)
+    if (b.boxes?.length) { for (let j = 15; j < b.boxes.length; j += 16) b.boxes[j] = share; device.queue.writeBuffer(b.bodies, 0, b.boxes) }
+    device.queue.writeBuffer(b.frame, 112, new Float32Array([share, 0, 0, 0]))
+  }
+}
+// The features that can be seen through: those that are bodies of the model or hold some, and those that show
+// a part from outside or hold one; with the whole model. A feature inside a body, a cut or a hole, is no thing of
+// its own to see through.
+const seeable = s => s.seeable ??= (() => {
+  const all = new Set([0]), up = f => { for (; f && !all.has(f); f = parents(s).get(f) ?? 0) all.add(f) }
+  for (const body of s.bodies) for (const way of body.over ?? []) way.forEach(up)
+  for (const a of s.assets ?? []) up(a.feature)
+  return all
+})()
+// A feature's share set, by its knob in the list.
+function fainting(id, to) {
+  if (to >= 1) faint.delete(id); else faint.set(id, Math.max(0.1, to))
+  fainted++
+  changed()
 }
 
 // The last feature made inside a feature: its own id, or its deepest descendant's.
@@ -1413,7 +1685,8 @@ function draw() {
   // what is switched off is what the view asks, where the model in front can show that;
   // where it cannot, a model that can is on its way, and this one stays as it was
   if (ready) model.off = switched() ?? model.off
-  if (ready) device.queue.writeBuffer(uniforms, 0, uniformed(w, h, back, model.off))
+  if (ready && model.dimmed !== fainted) dim(model)
+  if (ready) device.queue.writeBuffer(uniforms, 0, uniformed(w, h, back, model.off, through()))
   // by regions the picture is two passes: the regions find each pixel's hit, then the compiled shader gives it its face
   const finding = ready && !solidly && r
   if (finding) {
@@ -1478,7 +1751,7 @@ function draw() {
     else { pass.setBindGroup(0, given(c)); pass.setPipeline(c.pipeline); pass.draw(3) }
     pass.setBindGroup(0, plainly())
     if (show.assets) for (const a of model.assets) {
-      pass.setPipeline(mounted)
+      pass.setPipeline(parted)
       pass.setVertexBuffer(0, a.mesh.vertices); pass.setVertexBuffer(1, a.instances); pass.setIndexBuffer(a.mesh.corners, 'uint32')
       pass.drawIndexed(a.mesh.count, a.count)
     }
@@ -1487,23 +1760,20 @@ function draw() {
     // the parts on the boards, each a box: before the copper, which is under them
     if (show.assets) for (const b of boards) if (b.parts) {
       const box = cube()
-      pass.setPipeline(mounted)
+      pass.setPipeline(parted)
       pass.setVertexBuffer(0, box.vertices); pass.setVertexBuffer(1, b.bodies); pass.setIndexBuffer(box.corners, 'uint32')
       pass.drawIndexed(box.count, b.parts)
     }
-    // Of a board's layers one is seen: the front's from in front of it, the back's from behind. Those inside
-    // it are under its faces, and are not drawn.
-    // One layer is drawn where it is asked for (layerShown), on the face that is seen, as if the board were clear.
+    // A board's copper is drawn through the face of it that is seen, every layer at its own height in the board
+    // (stacking): all of them, or the one that is asked for (layerShown). What lies over that face, the mask's
+    // openings and the silkscreen, is drawn on it after.
     const from = placed().eye, front = b => dot(sub(from, b.o), b.z) > 0
-    const seen = b => (layerShown != null ? Math.min(layerShown, b.layers - 1) : front(b) ? 0 : b.layers - 1)
+    const seen = b => (front(b) ? 0 : b.layers - 1)
     if (layeredFor !== model.boards) { layeredFor = model.boards; layering(model) }
-    for (const b of boards) {
-      const face = front(b) ? 0 : -b.thickness, key = layerShown == null ? 'as' : `${layerShown}:${face}`
-      if (b.heightsAs !== key) { b.heightsAs = key; device.queue.writeBuffer(b.frame, 64, new Float32Array(layerShown == null ? b.heights : b.heights.map(() => face))) }
-    }
-    if (show.copper) for (const b of boards) if (b.fillGroup) {
-      pass.setPipeline(filled); pass.setBindGroup(1, b.fillGroup)
-      b.fillLayers.forEach((layer, k) => { if (layer == seen(b)) pass.draw(6, 1, 0, k) })
+    if (show.copper) for (const b of boards) if (b.stack) {
+      const only = layerShown == null ? -1 : Math.min(layerShown, b.layers - 1)
+      device.queue.writeBuffer(b.look, 0, new Float32Array([board.haze, board.planes, board.shade, board.bends, only, b.layers, front(b) ? 0 : -b.thickness, board.apart, ...b.box]))
+      pass.setPipeline(stacked); pass.setBindGroup(1, b.stack); pass.draw(6)
     }
     if (show.copper) for (const b of boards) {
       const [first, count] = b.runs[seen(b)] ?? [0, 0]
@@ -1661,6 +1931,7 @@ function front(name) {
   if (name == current) return
   current = name; written = null; edges = null
   feature = 0; face = -1; solo = 0; picked = null; hidden = new Set(); measures.length = 0; started = null; spelt = null
+  faint = new Map(); fainted++
   if (!name) { scene = null; dropped(model); model = null; lay() }
   follow()
   panel()
@@ -1709,6 +1980,7 @@ async function take(name, view, basis = scene?.name == name ? scene.features : n
     if (before) {
       const now = new Map([...keys(s.features)].map(([id, key]) => [key, id])), anew = id => now.get(before.get(id)) ?? 0
       solo = solo && anew(solo); hidden = new Set([...hidden].map(anew).filter(Boolean)); feature = feature && anew(feature)
+      faint = new Map([...faint].flatMap(([f, share]) => (f == 0 ? [[0, share]] : anew(f) ? [[anew(f), share]] : []))); fainted++
     }
     if (again(s)) return take(name, viewed(), s.features)
     const found = await (await fetch('/edges' + about(name))).json()
@@ -1875,6 +2147,22 @@ const toggle = (mark, title, on, onclick, faint = false) => {
   b.innerHTML = marks[mark]
   return b
 }
+// How much a feature hides of what is behind it, as a knob: its line turned from lower left (nothing) round to
+// lower right (all). Dragged up and down; a double click makes it whole again. As Rein's view of the product has
+// one beside each part (assembly/view/view.html).
+const knob = id => {
+  const title = 'How much it hides of what is behind it: drag up or down. A double click makes it whole again.'
+  const k = el('button', { className: 'tog knob' + (faint.has(id) ? ' on' : ''), title, ariaLabel: title, onclick: e => e.stopPropagation(), ondblclick: e => { e.stopPropagation(); fainting(id, 1); panel() } }, el('i'))
+  const turn = share => k.style.setProperty('--turn', `${45 + 270 * share}deg`)
+  turn(faint.get(id) ?? 1)
+  k.onpointerdown = e => {
+    e.stopPropagation(); k.setPointerCapture(e.pointerId)
+    const was = faint.get(id) ?? 1, y = e.clientY
+    k.onpointermove = m => { const to = Math.max(0.1, Math.min(1, was + (y - m.clientY) / 70)); fainting(id, to); turn(to); k.classList.toggle('on', to < 1) }
+    k.onpointerup = k.onpointercancel = () => { k.onpointermove = null }
+  }
+  return k
+}
 const action = (label, title, on, onclick) => el('button', { className: 'text' + (on ? ' on' : ''), title, onclick: e => { e.stopPropagation(); onclick() } }, label)
 
 function panel() {
@@ -1901,6 +2189,7 @@ function panel() {
       rows.push(row('feat' + (f.group ? ' group' : '') + (on ? ' on' : '') + (out || within ? ' out' : ''), () => { if (gone(f.id)) return; face = -1; feature = on ? 0 : f.id; lay(); panel(); changed() },
         mark, el('span', { className: 'name', title: f.path }, f.name), f.group ? el('span', { className: 'meta', title: 'Features in the group' }, kids.length) : el('span', { className: 'meta', title: 'Faces it made' }, f.faces.length),
         el('span', { className: 'acts' }, source(f)),
+        seeable(scene).has(f.id) ? knob(f.id) : el('span', { className: 'tog none' }),
         toggle(out ? 'hidden' : 'shown', out ? 'Put it back in the model' : within ? 'Out with a feature around it' : 'Take it out of the model', !out, () => shown(f.id), within),
         toggle('alone', solo == f.id ? 'Show the whole model again' : 'Show this feature alone', solo == f.id, () => alone(solo == f.id ? 0 : f.id))))
       if (on) for (const made of f.faces) rows.push(row('face' + (face == made.id ? ' on' : ''), () => { face = face == made.id ? -1 : made.id; panel(); changed() }, el('span', { className: 'name', style: `padding-left: ${12 * deep + 28}px` }, made.name)))
@@ -1909,6 +2198,7 @@ function panel() {
     const nested = scene.features.filter(f => inside.has(f.id))
     rows.push(row('feat whole' + (feature == 0 && solo == 0 ? ' front' : ''), () => { deselect(); alone(0) }, el('span', { className: 'name' }, 'Whole model'), hidden.size ? el('span', { className: 'meta' }, `${hidden.size} out`) : null,
       nested.length ? el('span', { className: 'acts' }, action('Open all', 'Open every feature', false, () => fold(nested, true)), action('Shut all', 'Shut every feature', false, () => fold(nested, false))) : null,
+      knob(0),
       toggle(hidden.size ? 'hidden' : 'shown', hidden.size ? 'Put every feature back' : 'Every feature is in the model', !hidden.size, () => shown(0)),
       toggle('alone', solo == 0 ? 'The whole model is shown' : 'Show the whole model again', solo == 0, () => alone(0))))
     under(tops, 0)
@@ -1969,11 +2259,26 @@ for (const section of document.querySelectorAll('.panel')) section.querySelector
 function layering(m) {
   const pick = $('copperLayer'), names = (m?.boards ?? []).reduce((most, b) => (b.layerNames.length > most.length ? b.layerNames : most), [])
   pick.hidden = names.length < 2
-  pick.replaceChildren(el('option', { value: '' }, 'as seen'), ...names.map((name, i) => el('option', { value: i }, name)))
+  pick.replaceChildren(el('option', { value: '' }, 'all layers'), ...names.map((name, i) => el('option', { value: i }, name)))
   if (layerShown != null && layerShown >= names.length) layerShown = null
   pick.value = layerShown ?? ''
 }
 $('copperLayer').onchange = e => { layerShown = e.target.value === '' ? null : +e.target.value; changed() }
+// How much the parts hide: a knob, dragged up to turn it right round (whole) and down to turn it back (seen
+// through); a double click makes them whole. Kept from one visit to the next, as the other switches of the view are.
+function hiding(to, first) {
+  partsHide = Math.max(0.1, Math.min(1, to))
+  $('partsHide').style.setProperty('--turn', `${45 + 270 * partsHide}deg`)
+  if (!first) { keep('parts', partsHide); changed() }
+}
+hiding(kept.parts ?? 1, true)
+$('partsHide').onpointerdown = e => {
+  const knob = $('partsHide'), was = partsHide, y = e.clientY
+  knob.setPointerCapture(e.pointerId)
+  knob.onpointermove = m => hiding(was + (y - m.clientY) / 70)
+  knob.onpointerup = knob.onpointercancel = () => { knob.onpointermove = null }
+}
+$('partsHide').ondblclick = () => hiding(1)
 for (const what of ['edges', 'sketches', 'frames', 'assets', 'copper']) {
   const button = $('show' + what[0].toUpperCase() + what.slice(1))
   button.onclick = () => { show[what] = !show[what]; button.setAttribute('aria-pressed', show[what]); lay() }

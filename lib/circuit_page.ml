@@ -30,6 +30,8 @@ let bodies (b : Circuit_board.t) =
     (fun (p : Circuit_board.part) ->
       match p.footprint.body with
       | None -> []
+      (* a part whose own shape is shown (Circuit_board.modelled) is no box *)
+      | Some _ when Circuit_footprint.shown p.footprint -> []
       | Some ((x0, y0, z0), (x1, y1, z1)) ->
           let side = if p.back then -1. else 1. in
           let ex, ey = turned (side, 0.) p.turn and fx, fy = turned (0., 1.) p.turn in
@@ -152,8 +154,7 @@ let data ?(grids = true) (b : Circuit_board.t) =
   let first_region = 1 + List.length pour_areas + List.length b.keeps in
   let areas = Array.of_list areas in
   let fill_data =
-    if b.pours = [] && regions = [] then []
-    else begin
+    begin
       let (lx, ly), (hx, hy) = Circuit_board.box b in
       let cell = Float.max 0.5 (sqrt ((hx -. lx) *. (hy -. ly) /. 250000.)) in
       let nx = int_of_float (Float.ceil ((hx -. lx) /. cell)) and ny = int_of_float (Float.ceil ((hy -. ly) /. cell)) in
@@ -164,6 +165,10 @@ let data ?(grids = true) (b : Circuit_board.t) =
       (* how far from a piece a fill may be told by it: its clearance, and round a pad it relieves, the ring's gap *)
       let reach = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m (Option.value ~default:b.clearance f.clearance)) 0. b.pours in
       let ring = List.fold_left (fun m (f : Circuit_board.fill) -> match f.relief with Some (g, _) -> Float.max m g | None -> m) reach b.pours in
+      (* and how far from a piece the page looks for it besides: a via's tube seen from the side, a layer's
+         shadow on the one under it *)
+      let near = 0.5 in
+      let reach = Float.max reach near and ring = Float.max ring near in
       let margin = List.fold_left (fun m (f : Circuit_board.fill) -> Float.max m f.margin) 0. b.pours in
       let across = 0.5 *. cell *. sqrt 2. in
       let middle c = (lx +. ((float_of_int (c mod nx) +. 0.5) *. cell), ly +. ((float_of_int (c / nx) +. 0.5) *. cell)) in

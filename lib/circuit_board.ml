@@ -546,6 +546,28 @@ let settled b =
            all)
   end
 
+(* The parts as their makers drew them: each whose footprint has a model that can be shown (Circuit_footprint.shown)
+   is shown with the model the board goes with (Asset), where the part is and as its footprint puts the model, a
+   part on the back turned over onto the back face. Of the part's colour, if it has one; and of the feature the
+   part was put in, so it is out of the picture with that. A part with no model is the box its footprint says. *)
+let modelled b =
+  let hex (r, g, bl) = let k v = max 0 (min 255 (int_of_float ((255. *. v) +. 0.5))) in Printf.sprintf "#%02x%02x%02x" (k r) (k g) (k bl) in
+  List.iter
+    (fun (p : part) ->
+      match p.footprint.model with
+      | Some m when Circuit_footprint.shown p.footprint ->
+          let frame =
+            Frame.chain
+              ([ Frame.translate (fst p.at, snd p.at, if p.back then -.b.thickness else 0.); Frame.rotate (0., 0., 1.) p.turn ]
+              @ (if p.back then [ over ] else [])
+              @ [ Circuit_footprint.model_frame m ])
+          in
+          let now = !G.current in
+          G.current := p.feature;
+          Fun.protect ~finally:(fun () -> G.current := now) (fun () -> Asset.show ~frame ~name:p.name ?colour:(Option.map hex p.colour) m.file)
+      | _ -> ())
+    (List.rev b.parts)
+
 (* A board built: its outline, in the board's own plane, and what [build] makes on it.
    It goes with the model being built, where the frame this is called in is: its front
    at that frame's z = 0. *)
@@ -556,7 +578,7 @@ let built ?(clearance = 0.2) ?edge ?(layers = [ Front; Back ]) ?(thickness = 1.6
   let net_was = !net_now and side_was = !side_now in
   net_now := "";
   side_now := Front;
-  Fun.protect ~finally:(fun () -> building := None; net_now := net_was; side_now := side_was) (fun () -> timed (name ^ ": written") build; timed (name ^ ": settled") (fun () -> settled b));
+  Fun.protect ~finally:(fun () -> building := None; net_now := net_was; side_now := side_was) (fun () -> timed (name ^ ": written") build; timed (name ^ ": settled") (fun () -> settled b); modelled b);
   made := b :: List.filter (fun (o : t) -> o.name <> b.name) !made;
   b
 

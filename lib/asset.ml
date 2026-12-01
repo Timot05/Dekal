@@ -30,7 +30,9 @@ type mesh = { points : float array;  (** x, y, z a vertex *) normals : float arr
    placed several times in the file is there several times. *)
 let of_step ?(tol = 0.05) path =
   let file = Step.read path in
-  let m = Mesh.build ~tol (Step.faces file) in
+  (* to be looked at, not measured against: a flat face is as few triangles as its outline needs, and only a
+     curved one is cut finer, until it is within [tol] *)
+  let m = Mesh.build ~tol ~longest:infinity (Step.faces file) in
   let of_face = Hashtbl.create 256 in
   Array.iteri (fun t f -> Hashtbl.replace of_face m.faces.(f).Step.id (t :: Option.value ~default:[] (Hashtbl.find_opt of_face m.faces.(f).Step.id))) m.face;
   let points = Buffer.create 65536 and normals = Buffer.create 65536 and triangles = ref [] and count = ref 0 in

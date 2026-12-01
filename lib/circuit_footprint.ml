@@ -18,13 +18,31 @@ type pad = {
   drill : float;  (** 0 for none *)
 }
 
+(* A part's shape as its maker drew it: a STEP file, and where the footprint puts it. The file's path is from the
+   design folder, or whole. The model is made larger by [scale] along its own axes, turned by [turn] (degrees
+   about x, then y, then z, each the other way round, as KiCad turns a model), then moved by [offset], into the
+   footprint's frame: x and y as the pads have them, y up, and z up off the board's face. *)
+type model = { file : string; offset : float * float * float; turn : float * float * float; scale : float * float * float }
+
 type t = {
   name : string;
   pads : pad list;
   court : (float * float) * (float * float);  (** the room the part takes on the board, about its origin: its body with what its maker asks round it *)
   body : ((float * float * float) * (float * float * float)) option;
       (** the part itself as a box, where that is known: from a corner to the one across, z up from the board's face *)
+  model : model option;  (** and as it is drawn, where there is a file of it: shown in place of the box, where the file is there *)
 }
+
+(* A model as it is in a file, with nothing done to it but what is said. *)
+let model ?(offset = (0., 0., 0.)) ?(turn = (0., 0., 0.)) ?(scale = (1., 1., 1.)) file = { file; offset; turn; scale }
+
+(* Where a footprint puts its model, as a frame: for a model that is not made larger or smaller. *)
+let model_frame (m : model) =
+  let rx, ry, rz = m.turn in
+  Frame.chain [ Frame.translate m.offset; Frame.rotate (0., 0., 1.) (-.rz); Frame.rotate (0., 1., 0.) (-.ry); Frame.rotate (1., 0., 0.) (-.rx) ]
+
+(* Whether a footprint's model can be shown as it is: there is one, its file is there, and it is its own size. *)
+let shown (f : t) = match f.model with Some m -> m.scale = (1., 1., 1.) && Sys.file_exists m.file | None -> false
 
 (* ---- Footprints made here ---- *)
 
@@ -44,9 +62,9 @@ let box_of pads =
 
 (* A footprint of some pads, under a name. The room it takes is its maker's, or where
    none is said its pads' box with a quarter of a millimetre round it. *)
-let make ?court ?body name pads =
+let make ?court ?body ?model name pads =
   let court = match court with Some c -> c | None -> let (lx, ly), (hx, hy) = box_of pads in ((lx -. 0.25, ly -. 0.25), (hx +. 0.25, hy +. 0.25)) in
-  { name; pads; court; body }
+  { name; pads; court; body; model }
 
 (* Two pads side by side, [apart] between their middles: a resistor, a capacitor, a
    light. Pad 1 is on the left. *)

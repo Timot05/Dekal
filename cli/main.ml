@@ -269,6 +269,18 @@ let () =
         browse ~again:true port;
         Printf.printf "The page is open: http://localhost:%d/\n" port
     | [ "serve" ] -> Serve.main ()
+    | "asset" :: (_ :: _ as files) ->
+        (* whether the kernel can read a file to show (Asset): how many triangles it makes of it, and how long it takes *)
+        List.iter
+          (fun path ->
+            let began = Unix.gettimeofday () in
+            match Asset.read path with
+            | m ->
+                let x k = Array.to_list (Array.init (Array.length m.points / 3) (fun i -> m.points.((3 * i) + k))) in
+                let lo k = List.fold_left Float.min infinity (x k) and hi k = List.fold_left Float.max neg_infinity (x k) in
+                Printf.printf "%s: %d triangles, from (%.3f, %.3f, %.3f) to (%.3f, %.3f, %.3f), in %.2f s\n%!" path (Array.length m.triangles / 3) (lo 0) (lo 1) (lo 2) (hi 0) (hi 1) (hi 2) (Unix.gettimeofday () -. began)
+            | exception (Failure why | Sys_error why) -> Printf.printf "%s: NOT READ. %s\n%!" path why)
+          files
     | [ ("open" | "view"); name ] -> show name
     | "refresh" :: projects -> refresh projects
     | "close" :: (_ :: _ as names) ->

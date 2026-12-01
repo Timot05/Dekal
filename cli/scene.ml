@@ -187,6 +187,8 @@ let sketch (d : Sketch.drawn) =
    named by a number made of its path. The file is made the first time, and again when
    the asset's own file or the kernel has changed: a large STEP file takes seconds. One
    that cannot be read is told with why, and the rest are shown. *)
+let meshed : (string, (string * Json.t) list) Hashtbl.t = Hashtbl.create 16
+
 let asset (a : Asset.placed) =
   let frame = [ ("o", vec a.frame.t); ("x", vec (Frame.direction a.frame [| 1.; 0.; 0. |])); ("y", vec (Frame.direction a.frame [| 0.; 1.; 0. |])); ("z", vec (Frame.direction a.frame [| 0.; 0.; 1. |])) ] in
   let id = Digest.to_hex (Digest.string a.path) in
@@ -202,7 +204,15 @@ let asset (a : Asset.placed) =
       Out_channel.with_open_bin (kept ^ ".of") (fun oc -> output_string oc stamp)
     end
   in
-  let mesh = try made (); [ ("mesh", Json.Str id) ] with Failure why | Sys_error why -> [ ("said", Json.Str (Printf.sprintf "%s: %s" a.path why)) ] in
+  (* a file shown many times, a part that is on a board a thousand times over, is looked at once *)
+  let mesh =
+    match Hashtbl.find_opt meshed a.path with
+    | Some known -> known
+    | None ->
+        let found = try made (); [ ("mesh", Json.Str id) ] with Failure why | Sys_error why -> [ ("said", Json.Str (Printf.sprintf "%s: %s" a.path why)) ] in
+        Hashtbl.replace meshed a.path found;
+        found
+  in
   Json.Obj ([ ("name", Json.Str a.name); ("feature", int a.feature); ("colour", colour a.colour) ] @ frame @ mesh)
 
 (* ---- The bodies as triangles ----

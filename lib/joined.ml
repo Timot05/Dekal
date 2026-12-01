@@ -138,4 +138,6 @@ let alone (p : P.t) (f : found) (g : Graph.t) =
   match down g [] with () -> Some (List.sort compare (Hashtbl.fold (fun b met acc -> (b, List.rev met) :: acc) ways [])) | exception Exit -> None
 
 (* A body's switch, as the shaders read it: a bit of the uniforms' words. *)
-let switch b = Printf.sprintf "(u.off[%d].%c & %uu) != 0u" (b / 128) "xyzw".[b mod 128 / 32] (1 lsl (b mod 32))
+(* [shut] is the page's (web/view.html): the bodies switched off, and those a pixel leaves out because they are
+   seen through there. It is set from u.off at each pixel before the model is read. *)
+let switch b = Printf.sprintf "(shut[%d].%c & %uu) != 0u" (b / 128) "xyzw".[b mod 128 / 32] (1 lsl (b mod 32))
