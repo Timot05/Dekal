@@ -1,37 +1,42 @@
 (* Where things are, said once.
 
-   The tool is where its script is (MK52_HOME, set by the mk52 script). A design folder
+   The tool was called mk52 until December 2026, and what was made by that name still
+   works: its command (the script mk52 runs this one), its library (compat/), a design
+   folder's link to the tool and its mark, and the folder a design keeps what is made in,
+   which is moved over the first time the command runs there ([settled]).
+
+   The tool is where its script is (MUTHURCAD_HOME, set by the muthurcad script). A design folder
    holds projects: a project is a folder there with a dune file and its code, .ml files
    in folders if it likes. It keeps everything the tool makes in one folder of its own,
-   _mk52/, which can be deleted at any time. That folder is also how the command and the
+   _muthurcad/, which can be deleted at any time. That folder is also how the command and the
    page's server meet: neither asks the other anything, each reads what the other wrote.
 
-     _mk52/open/<project>.functions   a project's functions that can be built alone
-     _mk52/open/<model>.model         a model as the command last built it: it is open
+     _muthurcad/open/<project>.functions   a project's functions that can be built alone
+     _muthurcad/open/<model>.model         a model as the command last built it: it is open
                                       in the page for as long as this file is there
-     _mk52/open/<model>.edges.json    its edges, if it was extracted
-     _mk52/open/<model>.<f>.gates     where its shader's gates are entered, with feature
+     _muthurcad/open/<model>.edges.json    its edges, if it was extracted
+     _muthurcad/open/<model>.<f>.gates     where its shader's gates are entered, with feature
                                       f shown alone (0: the whole model)
-     _mk52/assets/<file>.mesh         what a model shows from outside (Asset), as triangles:
+     _muthurcad/assets/<file>.mesh         what a model shows from outside (Asset), as triangles:
                                       one a file, by a number made of its path
-     _mk52/bodies/<body>.mesh         a body of a model as triangles, for the page's picture
+     _muthurcad/bodies/<body>.mesh         a body of a model as triangles, for the page's picture
                                       of them: one a body, by a number made of its graph
-     _mk52/bodies/<body>.regions      a body cut into regions, a shader each, for the page's
+     _muthurcad/bodies/<body>.regions      a body cut into regions, a shader each, for the page's
                                       marched picture: by another number made of its graph
-     _mk52/front                      the model the page is to bring to the front
-     _mk52/state/<model>.json         what the page shows of it and has selected in it
-     _mk52/server                     the server running here, if one is: its process
+     _muthurcad/front                      the model the page is to bring to the front
+     _muthurcad/state/<model>.json         what the page shows of it and has selected in it
+     _muthurcad/server                     the server running here, if one is: its process
                                       and its port
-     _mk52/seen                       written while a page is looking
-     _mk52/pictures/<model>.png       the last picture made of it
-     _mk52/meshes/<model>.stl         its surface as triangles, as last meshed *)
-(* Where the tool is: where it is said to be (MK52_HOME, which the tool's own script
+     _muthurcad/seen                       written while a page is looking
+     _muthurcad/pictures/<model>.png       the last picture made of it
+     _muthurcad/meshes/<model>.stl         its surface as triangles, as last meshed *)
+(* Where the tool is: where it is said to be (MUTHURCAD_HOME, which the tool's own script
    sets), or, for a released tool, the folder that holds bin/ with the command in it and
    web/ with the page. *)
 let home () =
-  match Sys.getenv_opt "MK52_HOME" with
-  | Some h -> h
-  | None ->
+  match (Sys.getenv_opt "MUTHURCAD_HOME", Sys.getenv_opt "MK52_HOME") with
+  | Some h, _ | None, Some h -> h
+  | None, None ->
       let up = Filename.dirname (Filename.dirname Sys.executable_name) in
       if Sys.file_exists (Filename.concat up "web/view.html") then up else "."
 
@@ -45,16 +50,22 @@ let sourced () = Sys.file_exists (Filename.concat (home ()) "lib/dune")
    OCaml's own, which the builder finds by itself. None where there is no builder. *)
 let builder () =
   let at p = Filename.concat (home ()) p in
-  if Sys.file_exists (at "bin/mk52-build") then Some (at "bin/mk52-build", [ at "interfaces/kernel"; at "interfaces/ocaml" ])
-  else if Sys.file_exists (at "_build/default/embed/embed.bc.exe") then Some (at "_build/default/embed/embed.bc.exe", [ at "_build/default/lib/.mk52.objs/byte" ])
+  if Sys.file_exists (at "bin/muthurcad-build") then Some (at "bin/muthurcad-build", [ at "interfaces/kernel"; at "interfaces/ocaml" ])
+  else if Sys.file_exists (at "_build/default/embed/embed.bc.exe") then Some (at "_build/default/embed/embed.bc.exe", [ at "_build/default/lib/.muthurcad.objs/byte"; at "_build/default/compat/.mk52.objs/byte" ])
   else None
 
 (* What runs the tool: with its source, its script, which builds it first; released, the
    command itself. *)
-let command () = if sourced () then Filename.concat (home ()) "mk52" else Sys.executable_name
+let command () = if sourced () then Filename.concat (home ()) "muthurcad" else Sys.executable_name
 
 (* What marks a folder as a design folder where the tool has no source to compile against. *)
-let marker = "mk52.design"
+let marker = "muthurcad.design"
+let marked dir = List.exists (fun m -> Sys.file_exists (Filename.concat dir m)) [ marker; "mk52.design" ]
+
+(* A design folder's link to the tool, by which its code is compiled against the kernel:
+   muthurcad, or mk52 in a folder made before the name changed. *)
+let links = [ "muthurcad"; "mk52" ]
+let link () = match List.find_opt (fun l -> try Sys.is_directory l with Sys_error _ -> false) links with Some l -> l | None -> List.hd links
 
 (* The projects are compiled where dune compiles by default, _build/: an editor's OCaml
    support reads what it knows of a file from there, and with the projects built
@@ -66,8 +77,8 @@ let is_dir p = try Sys.is_directory p with Sys_error _ -> false
 (* A project has a dune file, which says how it is compiled; in a design folder made by a
    released tool, which compiles nothing, it is any folder with .ml files in it. *)
 let projects () =
-  let code p = Sys.file_exists (Filename.concat p "dune") || (Sys.file_exists marker && Array.exists (fun f -> Filename.check_suffix f ".ml") (Sys.readdir p)) in
-  List.filter (fun p -> p <> "mk52" && p.[0] <> '_' && p.[0] <> '.' && is_dir p && code p) (List.sort compare (Array.to_list (Sys.readdir ".")))
+  let code p = Sys.file_exists (Filename.concat p "dune") || (marked "." && Array.exists (fun f -> Filename.check_suffix f ".ml") (Sys.readdir p)) in
+  List.filter (fun p -> not (List.mem p links) && p.[0] <> '_' && p.[0] <> '.' && is_dir p && code p) (List.sort compare (Array.to_list (Sys.readdir ".")))
 
 let rec sources dir =
   List.concat_map
@@ -76,9 +87,30 @@ let rec sources dir =
       if is_dir path then if f.[0] = '.' || f.[0] = '_' then [] else sources path else if Filename.check_suffix f ".ml" then [ path ] else [])
     (List.sort compare (Array.to_list (Sys.readdir dir)))
 
-let made = "_mk52"
+let made = "_muthurcad"
 
-(* A file in a folder of _mk52/, the folder made if it is not there. *)
+(* What a design folder made before the name changed keeps in _mk52/, moved to
+   _muthurcad/ the first time the command runs there. A page's server started before
+   then goes on reading and writing _mk52/, so that name is left as a link to the new
+   folder for as long as such a server runs here: one that wrote two numbers of itself,
+   its process and its port, where a server of this name writes a third word. *)
+let settled () =
+  let old = "_mk52" in
+  let is_link p = try (Unix.lstat p).Unix.st_kind = Unix.S_LNK with Unix.Unix_error _ -> false in
+  let is_dir p = try Sys.is_directory p with Sys_error _ -> false in
+  (try
+     if is_dir old && (not (is_link old)) && not (Sys.file_exists made) then (Sys.rename old made; Unix.symlink made old)
+   with Sys_error _ | Unix.Unix_error _ -> ());
+  if is_link old then begin
+    let earlier =
+      match String.split_on_char ' ' (String.trim (In_channel.with_open_bin (Filename.concat made "server") In_channel.input_all)) with
+      | [ pid; _ ] -> ( match int_of_string_opt pid with Some pid -> ( try Unix.kill pid 0; true with Unix.Unix_error (Unix.ESRCH, _, _) -> false | Unix.Unix_error _ -> true) | None -> false)
+      | _ | (exception Sys_error _) -> false
+    in
+    if not earlier then try Sys.remove old with Sys_error _ -> ()
+  end
+
+(* A file in a folder of _muthurcad/, the folder made if it is not there. *)
 let folder dir = if not (Sys.file_exists dir) then Sys.mkdir dir 0o755; dir
 let under dir file = Filename.concat (folder (Filename.concat (folder made) dir)) file
 
@@ -100,7 +132,7 @@ let front = Filename.concat made "front"
 let server = Filename.concat made "server"
 let seen = Filename.concat made "seen"
 
-(* The models that are open: those with a file in _mk52/open/. *)
+(* The models that are open: those with a file in _muthurcad/open/. *)
 let opened () =
   let dir = Filename.concat made "open" in
   if not (is_dir dir) then [] else List.filter_map (fun f -> if Filename.check_suffix f ".model" then Some (Filename.chop_suffix f ".model") else None) (List.sort compare (Array.to_list (Sys.readdir dir)))

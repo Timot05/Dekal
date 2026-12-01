@@ -1,13 +1,13 @@
-(* mk52 board <model> ...: the circuit board a model builds (lib/circuit.ml), checked,
+(* muthurcad board <model> ...: the circuit board a model builds (lib/circuit.ml), checked,
    drawn, or written as a page that draws it with the graphics card.
 
    A board goes with the model whose code built it (Circuit.Board.make): a model
    of a board alone, or an assembly with its boards in it. Where a model has several,
    the board is named after the model. *)
-open Mk52
+open Muthurcad
 module C = Circuit
 
-let usage = "mk52 board <model> [a board's name] [check [all] [fields] | loops [front|back|inner1] [check] | gerber | picture [front|back|inner1|all] [width=2400] [window=x0,y0,x1,y1] | view]"
+let usage = "muthurcad board <model> [a board's name] [check [all] [fields] | loops [front|back|inner1] [check] | gerber | picture [front|back|inner1|all] [width=2400] [window=x0,y0,x1,y1] | view]"
 
 let rec run name words =
   match words with
@@ -126,13 +126,13 @@ and one name words =
       print_endline (full out)
   | _ -> failwith usage
 
-(* mk52 footprint <file.kicad_mod> ...: each footprint file as OCaml, printed, to be kept
+(* muthurcad footprint <file.kicad_mod> ...: each footprint file as OCaml, printed, to be kept
    in a project as code. A file that cannot be read is said in a comment, and the rest
    are written all the same. *)
 let footprints files =
-  if files = [] then failwith "mk52 footprint <file.kicad_mod> ...";
+  if files = [] then failwith "muthurcad footprint <file.kicad_mod> ...";
   print_string
-    "(* Footprints, each made from its maker's file once (mk52 footprint <file> ...) and code\n   since: pads by number, shape, place and size, y up, and the room the part takes. *)\nopen Mk52.Circuit.Footprint\n";
+    "(* Footprints, each made from its maker's file once (muthurcad footprint <file> ...) and code\n   since: pads by number, shape, place and size, y up, and the room the part takes. *)\nopen Muthurcad.Circuit.Footprint\n";
   List.iter
     (fun path ->
       match C.Footprint.read path with

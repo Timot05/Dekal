@@ -3,5 +3,10 @@
 ; The kernel is a library with a public name, so that a design folder, a project of its
 ; own beside this one, can compile its features against it (see README: the tool).
 (package
+ (name muthurcad)
+ (allow_empty))
+
+; The kernel's name until December 2026, which older designs still build against (compat/).
+(package
  (name mk52)
  (allow_empty))

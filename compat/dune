@@ -1,0 +1,7 @@
+; The kernel by the name it had until December 2026, mk52: a design written then says
+; "open Mk52" and "(libraries mk52)", and still builds. Mk52 is Muthurcad, module for
+; module.
+(library
+ (name mk52)
+ (public_name mk52)
+ (libraries muthurcad))

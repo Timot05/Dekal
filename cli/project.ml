@@ -3,14 +3,14 @@
    A design folder holds projects. A project is a folder there, <project>/, with its
    code: .ml files, in folders if it likes.
    It is compiled once, as a whole (<project>/dune says how), against the tool's kernel,
-   which the design folder reaches through its link mk52. Every function in it that
+   which the design folder reaches through its link muthurcad. Every function in it that
    builds a solid on its own (unit -> Graph.t) can be built alone, and is a model:
    "<project>.<file>.<function>", or "<project>.<file>" for a file's graph or its only
    function. The project's one program, entry.exe, builds any of them by name and
    writes what it built (lib/emit.ml); it is run here, with a limit on its time.
-   Everything made goes into the design's _mk52/. Anything else by name is a small shape
+   Everything made goes into the design's _muthurcad/. Anything else by name is a small shape
    of the tool's own (models/). *)
-open Mk52
+open Muthurcad
 
 let is_dir = Place.is_dir
 let projects = Place.projects
@@ -22,7 +22,7 @@ let dune_text = {dune|(* -*- tuareg -*- *)
 (* A project: every .ml file here and in the folders below is compiled once, together.
    Its functions that build a solid on their own (unit -> Graph.t) are found from their
    types and gathered into one program, entry.exe, which builds any of them by name
-   (mk52/tools/entries.ml). Nothing is listed by hand: a new function is found. *)
+   (muthurcad/tools/entries.ml). Nothing is listed by hand: a new function is found. *)
 let rec sources dir =
   Sys.readdir dir |> Array.to_list |> List.sort compare
   |> List.concat_map (fun f ->
@@ -32,18 +32,20 @@ let rec sources dir =
          else [])
 
 let project = Filename.basename (Sys.getcwd ()) ^ "_project"
-let compiled = Printf.sprintf "-I .%s.objs/byte -I ../mk52/lib/.mk52.objs/byte" project
+(* the design folder's link to the tool: muthurcad, or mk52 in a folder made before the name changed *)
+let link = if Sys.file_exists "../muthurcad" then "muthurcad" else "mk52"
+let compiled = Printf.sprintf "-I .%s.objs/byte -I ../%s/lib/.muthurcad.objs/byte -I ../%s/compat/.mk52.objs/byte" project link link
 let signature path = Filename.remove_extension (Filename.basename path) ^ ".sig"
 
 let () =
   Jbuild_plugin.V1.send
     (String.concat "\n"
        ([ "(include_subdirs unqualified)";
-          Printf.sprintf "(library (name %s) (wrapped false) (modules :standard \\ entry) (libraries mk52))" project;
-          Printf.sprintf "(executable (name entry) (modules entry) (libraries %s mk52))" project;
-          Printf.sprintf "(rule (targets entry.ml) (deps %s.cma %s) (action (with-stdout-to %%{targets} (run %%{exe:../mk52/tools/entries.exe} %s %s))))" project
+          Printf.sprintf "(library (name %s) (wrapped false) (modules :standard \\ entry) (libraries muthurcad mk52))" project;
+          Printf.sprintf "(executable (name entry) (modules entry) (libraries %s muthurcad mk52))" project;
+          Printf.sprintf "(rule (targets entry.ml) (deps %s.cma %s) (action (with-stdout-to %%{targets} (run %%{exe:../%s/tools/entries.exe} %s %s))))" project
             (String.concat " " (List.map signature (sources ".")))
-            compiled
+            link compiled
             (String.concat " " (List.map signature (sources "."))) ]
        @ List.map
            (fun path -> Printf.sprintf "(rule (targets %s) (deps (:source %s) %s.cma) (action (with-stdout-to %%{targets} (run ocamlc -i %s %%{source}))))" (signature path) path project compiled)
@@ -54,18 +56,18 @@ let () =
 
 (* The two ways a project's code becomes what it builds. By dune: compiled once into a
    program of its own, entry.exe, which needs OCaml installed and the tool's source (a
-   design folder's link mk52), and is what an editor's OCaml support reads. Or by the
-   builder (embed/embed.ml), which carries the compiler and needs neither. MK52_BUILDER
+   design folder's link muthurcad), and is what an editor's OCaml support reads. Or by the
+   builder (embed/embed.ml), which carries the compiler and needs neither. MUTHURCAD_BUILDER
    says which, as dune or carried; unsaid, it is dune wherever dune can do it. *)
 type way = Dune | Carried
 
 let way =
   lazy
-    (match Sys.getenv_opt "MK52_BUILDER" with
+    (match (match Sys.getenv_opt "MUTHURCAD_BUILDER" with Some v -> Some v | None -> Sys.getenv_opt "MK52_BUILDER") with
      | Some "dune" -> Dune
      | Some "carried" -> Carried
-     | Some other -> failwith (Printf.sprintf "MK52_BUILDER is dune or carried, not %s" other)
-     | None -> if Place.sourced () && is_dir "mk52" && Sys.command "command -v dune > /dev/null 2>&1" = 0 then Dune else Carried)
+     | Some other -> failwith (Printf.sprintf "MUTHURCAD_BUILDER is dune or carried, not %s" other)
+     | None -> if Place.sourced () && is_dir (Place.link ()) && Sys.command "command -v dune > /dev/null 2>&1" = 0 then Dune else Carried)
 
 (* dune on the project's program. Another build of the same folder going on (two
    commands at once) is waited for: dune says there is one as "locked the build
@@ -73,6 +75,17 @@ let way =
    refused, as "Build requests require a watch-mode server". Done once in a run of the
    command. *)
 let compiled : (string, (unit, string) result) Hashtbl.t = Hashtbl.create 4
+
+(* A project's dune file as it is written now, where it is the one written when the tool
+   was called mk52: that one names the kernel's library by its old name and where it
+   was compiled then, and builds nothing now. The project's code is left as it is: it
+   may go on saying Mk52 (compat/). *)
+let current project =
+  let path = Filename.concat project "dune" in
+  let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0 in
+  match read_file path with
+  | text when contains text "lib/.mk52.objs" -> Out_channel.with_open_bin path (fun oc -> output_string oc dune_text)
+  | _ | (exception Sys_error _) -> ()
 let program project = Printf.sprintf "%s/default/%s/entry.exe" (Filename.concat (Sys.getcwd ()) Place.build) project
 
 let compile project =
@@ -80,7 +93,8 @@ let compile project =
   | Some r -> r
   | None when Lazy.force way = Carried -> Ok ()  (* nothing to do ahead: the builder reads the files when asked *)
   | None ->
-      let log = Filename.temp_file "mk52" ".log" in
+      current project;
+      let log = Filename.temp_file "muthurcad" ".log" in
       let contains s sub = let n = String.length sub in let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in go 0 in
       let rec build tries =
         if Sys.command (Printf.sprintf "dune build --build-dir %s ./%s/entry.exe > %s 2>&1" (Filename.quote (Filename.concat (Sys.getcwd ()) Place.build)) (Filename.quote project) (Filename.quote log)) = 0 then Ok ()
@@ -96,7 +110,7 @@ let compile project =
 (* The project's program run: what it printed, or why it failed. It is stopped after
    [limit] seconds, 30 unless said. *)
 let run_program ?(limit = 30.) project args =
-  let log = Filename.temp_file "mk52" ".log" and out = Filename.temp_file "mk52" ".out" in
+  let log = Filename.temp_file "muthurcad" ".log" and out = Filename.temp_file "muthurcad" ".out" in
   let fd_out = Unix.openfile out [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 and fd_log = Unix.openfile log [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 and null = Unix.openfile "/dev/null" [ Unix.O_RDONLY ] 0 in
   let pid = Unix.create_process (program project) (Array.of_list ("entry" :: args)) null fd_out fd_log in
   List.iter Unix.close [ fd_out; fd_log; null ];
@@ -158,14 +172,14 @@ let builder project =
   | _ -> (
       stop project;
       match Place.builder () with
-      | None -> Error "This tool has no builder to read a project's code with (embed/ in its source, bin/mk52-build in a release)."
+      | None -> Error "This tool has no builder to read a project's code with (embed/ in its source, bin/muthurcad-build in a release)."
       | Some (program, dirs) -> (
           (* a builder that is gone is found by its answer, not by a signal that ends this command *)
           Sys.set_signal Sys.sigpipe Sys.Signal_ignore;
-          let log = Filename.temp_file "mk52" ".log" in
+          let log = Filename.temp_file "muthurcad" ".log" in
           let ask_r, ask_w = Unix.pipe ~cloexec:true () and answer_r, answer_w = Unix.pipe ~cloexec:true () in
           let fd_log = Unix.openfile log [ Unix.O_WRONLY; Unix.O_TRUNC ] 0o600 in
-          let pid = Unix.create_process program (Array.of_list (("mk52-build" :: List.concat_map (fun d -> [ "-I"; d ]) dirs) @ [ project; "-serve" ])) ask_r answer_w fd_log in
+          let pid = Unix.create_process program (Array.of_list (("muthurcad-build" :: List.concat_map (fun d -> [ "-I"; d ]) dirs) @ [ project; "-serve" ])) ask_r answer_w fd_log in
           List.iter Unix.close [ ask_r; answer_w; fd_log ];
           let b = { pid; ask = ask_w; answer = answer_r; log; loaded = now } in
           Hashtbl.replace builders project b;
@@ -194,7 +208,7 @@ let run_builder ?(limit = 30.) project args =
             let rec names acc = match line b 10. with Some "." -> Ok (String.concat "" (List.rev_map (fun n -> n ^ "\n") acc)) | Some name -> names (name :: acc) | None -> gone () in
             names []
         | entry :: _ -> (
-            let out = Filename.temp_file "mk52" ".out" in
+            let out = Filename.temp_file "muthurcad" ".out" in
             ask (Printf.sprintf "build %s %s" entry out);
             let r =
               match line b 10. with
@@ -216,7 +230,7 @@ let run_builder ?(limit = 30.) project args =
 let run ?limit project args = match Lazy.force way with Dune -> run_program ?limit project args | Carried -> run_builder ?limit project args
 
 (* The project's functions that can be built alone, as <file>.<function>, in the files'
-   order. They are written down for the page to list (_mk52/open/). *)
+   order. They are written down for the page to list (_muthurcad/open/). *)
 let functions project =
   match compile project with
   | Error why -> failwith (Printf.sprintf "%s does not build:\n%s" project why)
@@ -268,7 +282,7 @@ let model name : Emit.t =
           let lo, hi = try domain built.graph with Failure why -> failwith (Printf.sprintf "%s.%s: %s" project entry why) in
           { name = project ^ "." ^ entry; lo; hi; built })
   | None ->
-      if not (List.mem name Models.Sets.names) then failwith (Printf.sprintf "there is no model called %s (mk52 models lists them)" name);
+      if not (List.mem name Models.Sets.names) then failwith (Printf.sprintf "there is no model called %s (muthurcad models lists them)" name);
       let lo, hi, build = Models.Sets.find name in
       let graph = build () in
       { name; lo; hi; built = Emit.built graph }
@@ -295,7 +309,7 @@ let outline (m : Emit.t) =
       (match List.filter_map (fun ((_, exact), (a, b)) -> if exact then None else Some (Printf.sprintf "%s | %s" a b)) traced with
        | [] -> ""
        | not_exact -> Printf.sprintf ", and %d edges that are none of these, written as short lines: %s" (List.length not_exact) (String.concat "; " not_exact))
-      (match List.length t.flags with 0 -> "" | n -> Printf.sprintf "; %d flags in the extraction (mk52 extract says where)" n)
+      (match List.length t.flags with 0 -> "" | n -> Printf.sprintf "; %d flags in the extraction (muthurcad extract says where)" n)
   in
   (text, Dxf.written (List.concat_map (fun ((entities, _), _) -> entities) traced))
 
@@ -674,19 +688,19 @@ let brief name =
       String.concat "\n"
         [ Printf.sprintf "%s is the function %s in %s, of the project %s: it builds one solid." name fn path project;
           "";
-          Printf.sprintf "THE CODE: the project is every .ml file under %s/, compiled together. A file is the module of its name, capitalised, to the others (bore.ml is Bore), with no import. A function that takes () and returns a solid can be opened on its own, as this one is; mk52 models lists them." project;
-          "Do not change anything under mk52/ (that is the tool: its kernel is mk52/lib/). If the kernel lacks something you need, say what and stop: that is for the person to decide.";
+          Printf.sprintf "THE CODE: the project is every .ml file under %s/, compiled together. A file is the module of its name, capitalised, to the others (bore.ml is Bore), with no import. A function that takes () and returns a solid can be opened on its own, as this one is; muthurcad models lists them." project;
+          "Do not change anything under muthurcad/ (that is the tool: its kernel is muthurcad/lib/). If the kernel lacks something you need, say what and stop: that is for the person to decide.";
           "";
           "HOW TO WORK, from this folder. The person has the page open beside their editor: a model that is open is built again, by itself, each time a file is saved, so they see what you do as you do it.";
-          Printf.sprintf "  mk52 picture %s  a picture of it, made by the kernel, as a PNG whose path is printed: look at it. Add yaw= pitch= distance= target=x,y,z to look from elsewhere, edges for its edges" name;
-          Printf.sprintf "  mk52 section %s z=0  a cut through it where z is 0 (or x=, y=), the parts in colours with a scale: for what is inside it or between its parts. The other two coordinates from:to look closer, as x=10:20; text gives it as letters" name;
-          Printf.sprintf "  mk52 skins %s  after cutting into it: where two of its faces lie on one surface and leave a face of no thickness, which says a cut should start inside what it cuts or end beyond it" name;
-          Printf.sprintf "  mk52 clash %s  if it is of several parts: which of them run into each other, touch, or are nearer than gap=0.3, its bought parts too. What is meant to touch is said in the code, as the model is built: Mk52.Clash.allow \"a part\" \"another\"" name;
-          Printf.sprintf "  mk52 extract %s  its edges and corners, with every flag: a place where the model may not be what was meant" name;
-          Printf.sprintf "  mk52 mesh %s     its surface as an STL file of even triangles, to print or hand on" name;
-          Printf.sprintf "  mk52 outline %s  if it is a flat part, a board: its outline, holes too, as a DXF file of lines, arcs and circles" name;
-          Printf.sprintf "  mk52 view %s     opens it in the person's page, in front" name;
-          "What there is to model with, all under mk52/: sketches first (lib/sketch.ml: pulled, turned, or lofted through sections; models/bracket.ml is a worked example), then the primitives (lib/solid.ml), the graph's operations, features and groups of features (lib/graph.ml), frames to put them in (lib/frame.ml), bought parts shown beside the model (lib/asset.ml), spline patches (lib/spline.ml) and fitted patches (lib/fit.ml).";
+          Printf.sprintf "  muthurcad picture %s  a picture of it, made by the kernel, as a PNG whose path is printed: look at it. Add yaw= pitch= distance= target=x,y,z to look from elsewhere, edges for its edges" name;
+          Printf.sprintf "  muthurcad section %s z=0  a cut through it where z is 0 (or x=, y=), the parts in colours with a scale: for what is inside it or between its parts. The other two coordinates from:to look closer, as x=10:20; text gives it as letters" name;
+          Printf.sprintf "  muthurcad skins %s  after cutting into it: where two of its faces lie on one surface and leave a face of no thickness, which says a cut should start inside what it cuts or end beyond it" name;
+          Printf.sprintf "  muthurcad clash %s  if it is of several parts: which of them run into each other, touch, or are nearer than gap=0.3, its bought parts too. What is meant to touch is said in the code, as the model is built: Muthurcad.Clash.allow \"a part\" \"another\"" name;
+          Printf.sprintf "  muthurcad extract %s  its edges and corners, with every flag: a place where the model may not be what was meant" name;
+          Printf.sprintf "  muthurcad mesh %s     its surface as an STL file of even triangles, to print or hand on" name;
+          Printf.sprintf "  muthurcad outline %s  if it is a flat part, a board: its outline, holes too, as a DXF file of lines, arcs and circles" name;
+          Printf.sprintf "  muthurcad view %s     opens it in the person's page, in front" name;
+          "What there is to model with, all under muthurcad/: sketches first (lib/sketch.ml: pulled, turned, or lofted through sections; models/bracket.ml is a worked example), then the primitives (lib/solid.ml), the graph's operations, features and groups of features (lib/graph.ml), frames to put them in (lib/frame.ml), bought parts shown beside the model (lib/asset.ml), spline patches (lib/spline.ml) and fitted patches (lib/fit.ml).";
           "";
           "Say in a line what you are about to do, and look at a picture after each change; ask only when a choice is the person's to make." ]
 
@@ -705,6 +719,6 @@ let create project name =
   if Sys.file_exists path then failwith (path ^ " is already there");
   Out_channel.with_open_bin path (fun oc ->
       Printf.fprintf oc
-        "(* %s, of %s: not modelled yet. This block is only somewhere to start from: replace it\n   with its own shape. Lengths in millimetres. *)\nopen Mk52\n\nlet graph () =\n  Graph.feature __POS__ \"%s\" (fun () ->\n      List.fold_left Graph.intersection\n        (Solid.plane \"+x\" (1., 0., 0.) 10.)\n        [ Solid.plane \"-x\" (-1., 0., 0.) 10.; Solid.plane \"+y\" (0., 1., 0.) 10.; Solid.plane \"-y\" (0., -1., 0.) 10.; Solid.plane \"+z\" (0., 0., 1.) 10.; Solid.plane \"-z\" (0., 0., -1.) 10. ])\n"
+        "(* %s, of %s: not modelled yet. This block is only somewhere to start from: replace it\n   with its own shape. Lengths in millimetres. *)\nopen Muthurcad\n\nlet graph () =\n  Graph.feature __POS__ \"%s\" (fun () ->\n      List.fold_left Graph.intersection\n        (Solid.plane \"+x\" (1., 0., 0.) 10.)\n        [ Solid.plane \"-x\" (-1., 0., 0.) 10.; Solid.plane \"+y\" (0., 1., 0.) 10.; Solid.plane \"-y\" (0., -1., 0.) 10.; Solid.plane \"+z\" (0., 0., 1.) 10.; Solid.plane \"-z\" (0., 0., -1.) 10. ])\n"
         name project name);
   path

@@ -40,7 +40,7 @@ let said x = Printf.sprintf "%.0f" (whole x)
 
 let head ~about ~what ~polarity =
   String.concat "\n"
-    [ "%TF.GenerationSoftware,mk52,mk52,1*%"; Printf.sprintf "%%TF.FileFunction,%s*%%" what; Printf.sprintf "%%TF.FilePolarity,%s*%%" polarity; "%FSLAX46Y46*%"; "%MOMM*%"; Printf.sprintf "G04 %s*" about; "G75*"; "" ]
+    [ "%TF.GenerationSoftware,MuthurCAD,MuthurCAD,1*%"; Printf.sprintf "%%TF.FileFunction,%s*%%" what; Printf.sprintf "%%TF.FilePolarity,%s*%%" polarity; "%FSLAX46Y46*%"; "%MOMM*%"; Printf.sprintf "G04 %s*" about; "G75*"; "" ]
 
 (* Curves gone along from where the pen is: a line, or an arc by where it ends and where
    its centre is from where it starts. [last]: where the run is to end, to the digit,
@@ -123,7 +123,7 @@ let holes (b : Circuit_board.t) =
 let drilled ~plated ~layers holes =
   let b = Buffer.create 4096 in
   let sizes = List.sort_uniq compare (List.map (fun (_, d) -> whole d) holes) in
-  Buffer.add_string b "M48\n; holes written by mk52, lengths in millimetres\n; FORMAT={-:-/ absolute / metric / decimal}\n; #@! TF.GenerationSoftware,mk52,mk52,1\n";
+  Buffer.add_string b "M48\n; holes written by MuthurCAD, lengths in millimetres\n; FORMAT={-:-/ absolute / metric / decimal}\n; #@! TF.GenerationSoftware,MuthurCAD,MuthurCAD,1\n";
   Buffer.add_string b (Printf.sprintf "; #@! TF.FileFunction,%s,1,%d,%s\nFMAT,2\nMETRIC\n" (if plated then "Plated" else "NonPlated") layers (if plated then "PTH" else "NPTH"));
   List.iteri (fun i d -> Buffer.add_string b (Printf.sprintf "T%dC%.3f\n" (i + 1) (d /. 1e6))) sizes;
   Buffer.add_string b "%\nG90\nG05\n";

@@ -92,7 +92,7 @@ let load dirs project =
   paths
 
 (* The functions that build a solid on their own: the values of each file whose type is
-   unit -> Mk52.Graph.t. Those that take a unit are found in the file's signature; that
+   unit -> Muthurcad.Graph.t. Those that take a unit are found in the file's signature; that
    one gives a Graph.t, however the file names that type, is put to the compiler. *)
 let entries paths =
   (* an argument's type as written: the compiler keeps it as one that could be polymorphic *)
@@ -114,15 +114,15 @@ let entries paths =
               items
         | _ | (exception Not_found) -> []
       in
-      List.filter_map (fun v -> if run ~ppf:quiet (Printf.sprintf "let (_ : unit -> Mk52.Graph.t) = %s.%s" m v) then Some (file path ^ "." ^ v, m ^ "." ^ v) else None) values)
+      List.filter_map (fun v -> if run ~ppf:quiet (Printf.sprintf "let (_ : unit -> Muthurcad.Graph.t) = %s.%s" m v) then Some (file path ^ "." ^ v, m ^ "." ^ v) else None) values)
     paths
 
 (* A function called, and what it built written to a file. *)
 let build value out =
-  run (Printf.sprintf "let mk52_built_ : Mk52.Graph.t = %s ()" value)
+  run (Printf.sprintf "let muthurcad_built_ : Muthurcad.Graph.t = %s ()" value)
   &&
-  let graph : Mk52.Graph.t = Obj.obj (Toploop.getvalue "mk52_built_") in
-  Out_channel.with_open_bin out (fun oc -> Marshal.to_channel oc (Mk52.Emit.built graph) []);
+  let graph : Muthurcad.Graph.t = Obj.obj (Toploop.getvalue "muthurcad_built_") in
+  Out_channel.with_open_bin out (fun oc -> Marshal.to_channel oc (Muthurcad.Emit.built graph) []);
   true
 
 (* The project kept loaded, for whoever asks one thing after another on standard input:

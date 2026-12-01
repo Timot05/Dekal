@@ -1,7 +1,7 @@
 {
   "mcpServers": {
-    "mk52": {
-      "command": "./mk52",
+    "muthurcad": {
+      "command": "./muthurcad",
       "args": ["mcp"]
     }
   }

@@ -26,8 +26,8 @@ let () =
       sigs
   in
   let builds values =
-    let probe = Filename.temp_file "mk52_entry" ".ml" in
-    Out_channel.with_open_bin probe (fun oc -> List.iter (fun v -> Printf.fprintf oc "let (_ : unit -> Mk52.Graph.t) = %s\n" v) values);
+    let probe = Filename.temp_file "muthurcad_entry" ".ml" in
+    Out_channel.with_open_bin probe (fun oc -> List.iter (fun v -> Printf.fprintf oc "let (_ : unit -> Muthurcad.Graph.t) = %s\n" v) values);
     let ok = Sys.command (Printf.sprintf "ocamlc -c %s -o %s %s 2>/dev/null" (String.concat " " (List.map (fun d -> "-I " ^ Filename.quote d) dirs)) (Filename.quote (Filename.remove_extension probe)) (Filename.quote probe)) = 0 in
     List.iter (fun ext -> try Sys.remove (Filename.remove_extension probe ^ ext) with Sys_error _ -> ()) [ ".ml"; ".cmi"; ".cmo" ];
     ok
@@ -38,5 +38,5 @@ let () =
     "let () =\n\
     \  match Sys.argv with\n\
     \  | [| _ |] -> List.iter (fun (name, _) -> print_endline name) entries\n\
-    \  | [| _; name |] -> ( match List.assoc_opt name entries with Some build -> Mk52.Emit.main build | None -> prerr_endline (\"no function called \" ^ name); exit 3)\n\
+    \  | [| _; name |] -> ( match List.assoc_opt name entries with Some build -> Muthurcad.Emit.main build | None -> prerr_endline (\"no function called \" ^ name); exit 3)\n\
     \  | _ -> exit 2\n"

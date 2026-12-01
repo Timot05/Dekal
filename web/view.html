@@ -2,16 +2,16 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Muthur</title>
-<!-- The page: the window on a design folder, served by cli/serve.ml (mk52 open). Beside
-     the picture, the models that are open (mk52 view opens one) and the features of the
+<title>MuthurCAD</title>
+<!-- The page: the window on a design folder, served by cli/serve.ml (muthurcad open). Beside
+     the picture, the models that are open (muthurcad view opens one) and the features of the
      one in front. The picture is a ray a pixel, marched on the graphics card through the
      function the kernel wrote for the model (lib/shader.ml), with WebGPU; or, until it can
      be, triangles the kernel made of each of its bodies. The page holds no model and does no
      geometry: what is drawn, and what a click hit, it asks. -->
 <style>
   /* ---- The design system ----
-     Muthur, warm and quiet: cream paper, a sand behind the model, warm greys for what is
+     MuthurCAD, warm and quiet: cream paper, a sand behind the model, warm greys for what is
      said quietly, and one sage green for what is picked out or pressed. Sections are
      parted by a soft rule; what floats over the picture is a rounded card with a light
      shadow. The type is Dekal Sans, carried in the page so it needs nothing else to load.
@@ -169,7 +169,7 @@
 </style>
 
 <aside>
-  <header class="brand"><b>Muthur</b><span id="where"></span></header>
+  <header class="brand"><b>MuthurCAD</b><span id="where"></span></header>
   <section class="panel open" id="open"><button class="head" aria-expanded="true"><i class="chev"></i>Open<span class="sum"></span></button><div class="body"></div></section>
   <section class="panel open fill" id="features"><button class="head" aria-expanded="true"><i class="chev"></i>Features<span class="sum"></span></button><div class="body"></div></section>
   <div id="status"></div>
@@ -1096,8 +1096,8 @@ let device, context, format, bound, layout, uniforms, depth, model = null, timer
 // more than [few] shaders are being compiled at once.
 const few = 32
 // the switches that are kept from one visit to the next, in the browser's own store for this page
-const kept = (() => { try { return JSON.parse(localStorage.getItem('mk52')) ?? {} } catch { return {} } })()
-const keep = (key, value) => { kept[key] = value; try { localStorage.setItem('mk52', JSON.stringify(kept)) } catch { /* not kept: the switch works all the same */ } }
+const kept = (() => { try { return JSON.parse(localStorage.getItem('muthurcad') ?? localStorage.getItem('mk52')) ?? {} } catch { return {} } })()
+const keep = (key, value) => { kept[key] = value; try { localStorage.setItem('muthurcad', JSON.stringify(kept)) } catch { /* not kept: the switch works all the same */ } }
 // whether each face has a colour of its own and what is picked out is shown, or the object is drawn alone in one colour
 let faces = kept.faces !== false
 // The other picture of a model, Mesh: each of its bodies drawn from triangles the kernel
@@ -1327,7 +1327,7 @@ const told = () => faces
 const meshed = id => {
   if (!meshes.has(id)) meshes.set(id, (async () => {
     const answer = await fetch('/asset?id=' + id)
-    if (!answer.ok) throw new Error(answer.status == 404 ? 'The page is served by an older mk52 than it is: mk52 stop, then mk52 open, in the design folder.' : await answer.text())
+    if (!answer.ok) throw new Error(answer.status == 404 ? 'The page is served by an older MuthurCAD than it is: muthurcad stop, then muthurcad open, in the design folder.' : await answer.text())
     return carried(await answer.arrayBuffer())
   })())
   return meshes.get(id)
@@ -1361,7 +1361,7 @@ const solidified = m => m.solidifying ??= (async () => {
 // the page has already, from the model as it was before a save, is not asked for again.
 // What could not be made comes back.
 async function fetched(m, wanted, store, take, more = '') {
-  const older = 'The page is served by an older mk52 than it is, which does not keep a model\'s bodies: mk52 stop, then mk52 open, in the design folder.'
+  const older = 'The page is served by an older MuthurCAD than it is, which does not keep a model\'s bodies: muthurcad stop, then muthurcad open, in the design folder.'
   if (wanted.some(id => !id)) throw new Error(older)
   wanted = [...new Set(wanted)]
   const taken = async id => {
@@ -1422,7 +1422,7 @@ async function assembled(m, assets) {
 async function boarded(m, name) {
   try {
     const answer = await fetch('/boards' + about(name))
-    if (answer.status == 404) { said = 'The page is served by an older mk52 than it is, which has no copper to give: mk52 stop, then mk52 open, in the design folder.'; status(); return }
+    if (answer.status == 404) { said = 'The page is served by an older MuthurCAD than it is, which has no copper to give: muthurcad stop, then muthurcad open, in the design folder.'; status(); return }
     if (!answer.ok) return
     m.boards = (await answer.json()).map(b => {
       const all = new Float32Array(Uint8Array.from(atob(b.instances), c => c.charCodeAt(0)).buffer), layers = b.layers.length
@@ -1873,7 +1873,7 @@ function draw() {
 // A pair the design says is meant (Clash.allow, by the parts' names) is not held against each other. What is
 // only shown, a bought part's triangles, has no inside: the meshes are drawn alone together, and the bodies paint
 // on them; two bought parts are not held against each other, nor are a board's parts that are drawn as boxes. As
-// the kernel's own check has it (mk52 clash), which says how far and is exact where this lets be what is no
+// the kernel's own check has it (muthurcad clash), which says how far and is exact where this lets be what is no
 // deeper than the march is fine.
 function clashes(encoder, w, h) {
   if (clash?.width != w || clash.height != h) {
@@ -2068,7 +2068,7 @@ async function command(what, name) {
   } catch { said = unanswered }
   asking--; status()
 }
-const unanswered = 'The page is no longer served: mk52 open, in the design folder, serves it again.'
+const unanswered = 'The page is no longer served: muthurcad open, in the design folder, serves it again.'
 
 // One look at the design folder, and whatever follows from what changed in it.
 let seen = '', folder = { open: [] }
@@ -2079,7 +2079,7 @@ async function look() {
     if (text != seen) {
       seen = text
       folder = JSON.parse(text)
-      document.title = folder.folder + ' — Muthur'; $('where').textContent = folder.folder.split('/').filter(Boolean).pop() ?? ''
+      document.title = folder.folder + ' — MuthurCAD'; $('where').textContent = folder.folder.split('/').filter(Boolean).pop() ?? ''
       opened = folder.open.map(o => o.name); building = folder.building
       if (!building) said = folder.said
       if (folder.fronted != fronted) { fronted = folder.fronted; if (opened.includes(folder.front)) front(folder.front) }
@@ -2282,7 +2282,7 @@ function overlaid() {
 
 // ---- For an agent: what the person is looking at ----
 // The picture drawn again, and what is picked out written down for viewer_state
-// (_mk52/state/<model>.json), a moment after the last change.
+// (_muthurcad/state/<model>.json), a moment after the last change.
 
 let noting = 0
 function changed() {
@@ -2396,7 +2396,7 @@ function panel() {
   else if (picked) $('clicked').replaceChildren(el('b', {}, picked.face), el('span', {}, 'at ' + place(picked.at)), picked.feature && source(picked.feature))
   cutbar()
   $('notice').hidden = !!scene
-  if (!scene) $('notice').textContent = current ? '' : 'mk52 view <model>, in the design folder, opens a model here. mk52 models lists them.'
+  if (!scene) $('notice').textContent = current ? '' : 'muthurcad view <model>, in the design folder, opens a model here. muthurcad models lists them.'
   status()
 }
 
