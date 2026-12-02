@@ -911,6 +911,45 @@ let copies () =
   gated "copies" ~lo ~hi once 20;
   gated "copies inside copies" ~lo ~hi nested 20
 
+(* A product as a list of copies (Copy): built from the list it is the solid that its
+   parts in their copies' frames give; each copy is known by the node it is, and is a
+   body whole, so a body is said by its copy's label; a view is the list with copies left
+   out or moved; and a list written by hand is held to the product. *)
+let product () =
+  let square r = Sketch.polygon [ (-.r, -.r); (r, -.r); (r, r); (-.r, r) ] in
+  let plate () = Graph.feature __POS__ "plate" (fun () -> Sketch.extrude ~lo:0. ~hi:2. (square 12.)) in
+  let post () = Graph.feature __POS__ "post" (fun () -> Graph.intersection (Solid.cylinder "side" (0., 0.) 1.) (Graph.intersection (Solid.plane "top" (0., 0., 1.) 6.) (Solid.plane "foot" (0., 0., -1.) 0.))) in
+  let shapes = [ ("plate", plate); ("post", post) ] in
+  let at = [ Frame.translate (-8., -8., 2.); Frame.translate (8., -8., 2.); Frame.translate (0., 8., 2.) ] in
+  let copies = Copy.make "plate" "base" Frame.identity :: Copy.each ~groups:[ "posts" ] "post" "post" at in
+  let join = function [] -> assert false | first :: rest -> List.fold_left Graph.union first rest in
+  let lo = [| -16.; -16.; -4. |] and hi = [| 16.; 16.; 12. |] in
+  Copy.said := [];
+  let built = Copy.grouped __POS__ ~shapes copies in
+  let said = List.rev !Copy.said in
+  let again = join (plate () :: List.map (fun frame -> Graph.within frame post) at) in
+  let a = hold ~lo ~hi built and b = hold ~lo ~hi again in
+  Random.init 7;
+  let wrong = ref 0 in
+  for _ = 1 to 5_000 do
+    let x = Array.init 3 (fun i -> lo.(i) +. Random.float (hi.(i) -. lo.(i))) in
+    if Float.abs ((probe a x).d.v -. (probe b x).d.v) > 1e-9 then incr wrong
+  done;
+  check "a product: built from its copies, it is its parts in their frames" (!wrong = 0) (Printf.sprintf "the field differs at %d of 5000 points" !wrong);
+  check "a product: each copy is known by its label" (List.sort compare (List.map (fun ((_, c) : int * Copy.t) -> c.label) said) = [ "base"; "post 0"; "post 1"; "post 2" ]) (String.concat ", " (List.map (fun ((_, c) : int * Copy.t) -> c.label) said));
+  let p = Prog.compile built in
+  let found = Joined.find p in
+  let bodies = Array.to_list (Array.map (fun (body : Joined.t) -> List.find_map (fun (id, (c : Copy.t)) -> if Hashtbl.find_opt p.index id = Some body.node then Some c.label else None) said) found.bodies) in
+  check "a product: each copy is a body, said by its label" (List.sort compare bodies = [ Some "base"; Some "post 0"; Some "post 1"; Some "post 2" ]) (String.concat ", " (List.map (Option.value ~default:"none") bodies));
+  check "a product: its groups are the page's" (List.exists (fun (f : Graph.feature) -> f.fname = "posts" && f.group) !Graph.features) "no group called posts";
+  let lifted = Copy.view ~without:[ "base" ] ~move:(fun c -> Frame.compose (Frame.translate (0., 0., 10.)) c.frame) copies in
+  check "a product: a view leaves copies out and moves the rest" (List.map (fun (c : Copy.t) -> (c.label, c.frame.t.(2))) lifted = [ ("post 0", 12.); ("post 1", 12.); ("post 2", 12.) ]) (String.concat ", " (List.map (fun (c : Copy.t) -> Printf.sprintf "%s at %g" c.label c.frame.t.(2)) lifted));
+  check "a product: a list with every copy but those said to be left out is held to it" (Copy.held "lifted" ~of_:copies ~without:[ "base" ] lifted == lifted) "refused";
+  check "a product: a list that lacks a copy is refused, and says which"
+    (match Copy.held "short" ~of_:copies (List.tl copies) with _ -> false | exception Failure said -> said = "short is not the product's copies: it lacks base (plate)")
+    "held, or said otherwise"
+
+
 (* ---- A pulled sketch's chamfers ---- *)
 
 (* A square of 20 pulled 10 high, its upper edge chamfered by 2 and its lower by 1: at
@@ -1301,4 +1340,5 @@ let () =
   bodies ();
   kept ();
   copies ();
+  product ();
   if !failures > 0 then (Printf.printf "%d failures\n" !failures; exit 1)

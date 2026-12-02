@@ -523,7 +523,8 @@ let skins ?depth (m : Emit.t) =
 (* ---- Clashes ---- *)
 
 (* A model's parts as solids, each with its name; and its bought parts as the points
-   they are held by. Where several have one name, each is also said by where it is. *)
+   they are held by. Where several have one name, each is also said by its own label, if
+   it is one of a product's copies (Copy), or else by where it is. *)
 type thing = { said : string; called : string; solid : Clash.solid option; points : float array list; lo : float array; hi : float array }
 
 let things (m : Emit.t) =
@@ -535,7 +536,10 @@ let things (m : Emit.t) =
         match f.result with
         | Some g when top f.fid = f.fid ->
             List.filter_map
-              (fun g -> Option.map (fun (s : Clash.solid) -> { said = f.fname; called = f.fname; solid = Some s; points = []; lo = s.lo; hi = s.hi }) (Clash.solid ~lo:m.lo ~hi:m.hi g))
+              (fun (g : Graph.t) ->
+                (* one of the product's copies (Copy.built) is said by its own label *)
+                let said = match List.assoc_opt g.id m.built.copies with Some (c : Copy.t) -> c.label | None -> f.fname in
+                Option.map (fun (s : Clash.solid) -> { said; called = f.fname; solid = Some s; points = []; lo = s.lo; hi = s.hi }) (Clash.solid ~lo:m.lo ~hi:m.hi g))
               (match f.each with [] -> [ g ] | copies -> copies)
         | _ -> [])
       m.built.features
@@ -551,7 +555,7 @@ let things (m : Emit.t) =
       m.built.assets
   in
   let all = parts @ bought in
-  List.map (fun t -> if List.length (List.filter (fun o -> o.called = t.called) all) > 1 then { t with said = Printf.sprintf "%s at (%.4g, %.4g, %.4g)" t.called (0.5 *. (t.lo.(0) +. t.hi.(0))) (0.5 *. (t.lo.(1) +. t.hi.(1))) (0.5 *. (t.lo.(2) +. t.hi.(2))) } else t) all
+  List.map (fun t -> if t.said = t.called && List.length (List.filter (fun o -> o.called = t.called) all) > 1 then { t with said = Printf.sprintf "%s at (%.4g, %.4g, %.4g)" t.called (0.5 *. (t.lo.(0) +. t.hi.(0))) (0.5 *. (t.lo.(1) +. t.hi.(1))) (0.5 *. (t.lo.(2) +. t.hi.(2))) } else t) all
 
 (* What is found between two things: how far apart at their nearest (below zero: how far
    into each other), and where. *)

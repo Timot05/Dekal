@@ -67,7 +67,9 @@ let gone (m : Emit.t) ~solo hidden =
    reached, it is nothing, a field far outside everything, and what is above it is made
    again over that. A union then has one part fewer, a cut does not cut, and a body cut
    into is gone with its cuts. *)
-let without (m : Emit.t) ~solo hidden (graph : Graph.t) =
+(* [again]: where a copy is made again, over a shape with something gone from it, it is
+   another node: its number is put here with the number of the copy it was. *)
+let without ?again (m : Emit.t) ~solo hidden (graph : Graph.t) =
   if hidden = [] then graph
   else begin
     numbered_above m.built.graph;
@@ -92,7 +94,7 @@ let without (m : Emit.t) ~solo hidden (graph : Graph.t) =
               | Copy c ->
                   (* what is gone from the shape is gone from every copy of it *)
                   let shape = go c.shape in
-                  if shape == c.shape then g else Graph.again g shape
+                  if shape == c.shape then g else (let made = Graph.again g shape in Option.iter (fun t -> Hashtbl.replace t made.id g.id) again; made)
           in
           Hashtbl.replace memo g.id v;
           v
@@ -117,7 +119,14 @@ let drawn name view =
   let whole = compiled graph in
   let _, _, bodies = whole in
   let kernel = List.filter (fun h -> not (Joined.plain bodies (gone m ~solo:view.solo [ h ]))) view.hidden in
-  (m, { view with hidden = kernel }, if kernel = [] then whole else compiled (without m ~solo:view.solo kernel graph))
+  if kernel = [] then (m, { view with hidden = kernel }, whole)
+  else begin
+    (* the product's copies (Copy.built) are known by their nodes: those made again are known by the new ones too *)
+    let again = Hashtbl.create 16 in
+    let graph = without ~again m ~solo:view.solo kernel graph in
+    let copies = m.built.copies @ Hashtbl.fold (fun made was l -> match List.assoc_opt was m.built.copies with Some c -> (made, c) :: l | None -> l) again [] in
+    ({ m with built = { m.built with copies } }, { view with hidden = kernel }, compiled graph)
+  end
 
 (* The features with a node in the graph, and their parents, in the order of the code. *)
 let features_of (m : Emit.t) =
@@ -482,10 +491,18 @@ let scene name view =
   let meshes = meshes graph p bodies in
   let kept b which = match meshes.(b) with Some (k : kept) -> Json.Str (if which then k.regions else k.mesh) | None -> Json.Null in
   (* where a body that is a copy sits: what is kept of it is its shape's, to be drawn there *)
-  let sits b =
-    match meshes.(b) with
-    | Some { frame = Some fr; _ } -> Json.Obj [ ("o", vec fr.t); ("x", vec (Frame.direction fr [| 1.; 0.; 0. |])); ("y", vec (Frame.direction fr [| 0.; 1.; 0. |])); ("z", vec (Frame.direction fr [| 0.; 0.; 1. |])) ]
-    | _ -> Json.Null
+  let framed (fr : Frame.t) = Json.Obj [ ("o", vec fr.t); ("x", vec (Frame.direction fr [| 1.; 0.; 0. |])); ("y", vec (Frame.direction fr [| 0.; 1.; 0. |])); ("z", vec (Frame.direction fr [| 0.; 0.; 1. |])) ] in
+  let sits b = match meshes.(b) with Some { frame = Some fr; _ } -> framed fr | _ -> Json.Null in
+  (* which of the product's copies a body is, where it is one whole (Copy): by its label; and the product's copies,
+     each with its body here, if it has one *)
+  let copied = Array.map (fun g -> Option.bind g (fun (g : Graph.t) -> List.assoc_opt g.id m.built.copies)) (graphs graph p bodies) in
+  let label b = match copied.(b) with Some (c : Copy.t) -> Json.Str c.label | None -> Json.Null in
+  let copies =
+    List.map
+      (fun ((_, c) : int * Copy.t) ->
+        let body = let found = ref Json.Null in Array.iteri (fun b k -> match k with Some (k : Copy.t) when k.label = c.label -> found := int b | _ -> ()) copied; !found in
+        Json.Obj [ ("label", Json.Str c.label); ("part", Json.Str c.part); ("groups", Json.Arr (List.map (fun name -> Json.Str name) c.groups)); ("frame", framed c.frame); ("body", body) ])
+      (List.fold_left (fun kept ((_, c) as one : int * Copy.t) -> if List.exists (fun ((_, k) : int * Copy.t) -> k.label = c.label) kept then kept else kept @ [ one ]) [] m.built.copies)
   in
   let painted b = match List.find_opt (fun (f : Graph.feature) -> f.fid = p.feature.(bodies.bodies.(b).node)) m.built.features with Some f -> colour (coloured m f) | None -> Json.Null in
   (* the part a body is of, by its name, as the clash check has it (Project.things): for the page's picture of what
@@ -504,7 +521,8 @@ let scene name view =
       ("sketches", Json.Arr (List.map sketch m.built.sketches));
       ("assets", Json.Arr (List.map asset m.built.assets));
       ("boards", int (List.length m.built.boards));
-      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("frame", sits i); ("colour", painted i); ("part", part i) ]) bodies.bodies)));
+      ("bodies", Json.Arr (Array.to_list (Array.mapi (fun i (b : Joined.t) -> Json.Obj [ ("over", Json.Arr (List.map (fun way -> Json.Arr (List.map int way)) b.over)); ("inside", Json.Arr (List.map int b.inside)); ("mesh", kept i false); ("regions", kept i true); ("frame", sits i); ("colour", painted i); ("part", part i); ("label", label i) ]) bodies.bodies)));
+      ("copies", Json.Arr copies);
       ("meant", Json.Arr (List.map (fun (a, b) -> Json.Arr [ Json.Str a; Json.Str b ]) m.built.meant));
       ("shader", Json.Str s.text);
       ("gates", Json.Obj [ ("lo", vec g.lo); ("cell", num g.cell); ("cells", Json.Arr (Array.to_list (Array.map int g.cells))); ("width", int Shader.width) ]) ]

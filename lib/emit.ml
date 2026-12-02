@@ -17,6 +17,7 @@ type built = {
   assets : Asset.placed list;
   meant : (string * string) list;  (** pairs of parts said to be meant to touch (Clash.allow) *)
   boards : Circuit_board.t list;  (** the circuit boards made solid in it (Circuit_board.solid) *)
+  copies : (int * Copy.t) list;  (** the copies it was built from (Copy.built), each with the node of the graph it is, in the order they were built *)
 }
 
 (* What has been built in this program so far, around its graph. *)
@@ -30,7 +31,7 @@ let built graph =
   let sketches = List.concat_map (fun (d : Sketch.drawn) -> List.map (fun at -> { d with frame = Frame.compose at d.frame }) (Graph.sits d.scope)) (List.rev !Sketch.drawn) in
   let assets = List.concat_map (fun (a : Asset.placed) -> List.map (fun at -> { a with frame = Frame.compose at a.frame }) (Graph.sits a.scope)) (List.rev !Asset.shown) in
   let boards = List.concat_map (fun (b : Circuit_board.t) -> List.map (fun at -> { b with frame = Frame.compose at b.frame }) (Graph.sits b.scope)) (List.rev !Circuit_board.made) in
-  { graph; features = !Graph.features; sketches; assets; meant = List.rev !Clash.meant; boards }
+  { graph; features = !Graph.features; sketches; assets; meant = List.rev !Clash.meant; boards; copies = List.rev !Copy.said }
 
 type t = { name : string; lo : float array; hi : float array; built : built }
 

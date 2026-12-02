@@ -122,6 +122,7 @@ What there is to build with is the kernel's own code, which a design folder reac
 | `Sketch` (`lib/sketch.ml`) | outlines of lines and arcs, pulled, turned, or lofted through sections; holes as loops of their own; chamfers |
 | `Solid` (`lib/solid.ml`) | plane, sphere, cylinder, cone, torus |
 | `Graph` (`lib/graph.ml`) | union, intersection, subtract, offset, rounded unions and intersections (fillets), features and groups, and copies of a shape (`Graph.copies`) |
+| `Copy` (`lib/copy.ml`) | a product as a list of copies: of which part each is, its own label, where it is and the groups it is listed under; the model built from the list, each part once (`Copy.grouped`); views of it that leave copies out or move them (`Copy.view`); and each body and each line of `dekal clash` said by its copy's label |
 | `Frame` (`lib/frame.ml`) | where a feature sits: translate, rotate, and chains of them |
 | `Asset` (`lib/asset.ml`) | a STEP or STL file shown with the model |
 | `Clash` (`lib/clash.ml`) | `Clash.allow "a part" "another"`: these two are meant to touch |
