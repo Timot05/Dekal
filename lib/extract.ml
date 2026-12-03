@@ -1,5 +1,5 @@
-(* Edges and corners by sampling: found and walked, never proved. Ported from mk36's
-   lib/sampled, reading each cell's decisions from the octree.
+(* Edges and corners by sampling: found and walked, never proved. Each cell's
+   decisions are read from the octree.
 
    - Seed. From the centre of each last-level cell, Newton onto a select's curve: the
      surface (with the select on its le side) = 0 and its guard = 0.
@@ -584,7 +584,7 @@ let to_surface ~tol e x0 =
   go x0 30
 
 (* [depth] levels of subdivision: the last-level cells are 1 / 2^depth of the domain's
-   longest side (6 is mk36's GRID=64). With [fit], the domain is first drawn in onto the
+   longest side (6 is a grid of 64 a side). With [fit], the domain is first drawn in onto the
    model. *)
 let extract ?(fit = false) ?(depth = 6) ~lo ~hi g =
   let t0 = Unix.gettimeofday () in

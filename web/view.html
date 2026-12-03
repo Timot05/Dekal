@@ -627,8 +627,7 @@ struct Uniforms {
 // Seeing through a thing. A thing that hides only some of what is behind it (a feature's knob in the list, the
 // parts' beside Assets) is left out of a share of the pixels, in a fine pattern four pixels by four: what is behind
 // is drawn there as if the thing were not. So nothing need be drawn in any order, a thing seen through hides
-// another seen through as it should, and it is the same for a solid that is marched, a mesh, a board. As Rein's
-// view of the product does it (assembly/view/view.html, sheer).
+// another seen through as it should, and it is the same for a solid that is marched, a mesh, a board.
 // A pixel's kind: from 1/32 to 31/32, in sixteen steps. A thing that hides that much or less is left out there.
 fn level(at: vec4f) -> f32 {
   var m = array<f32, 16>(0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
@@ -2324,8 +2323,7 @@ const toggle = (mark, title, on, onclick, faint = false) => {
   return b
 }
 // How much a feature hides of what is behind it, as a knob: its line turned from lower left (nothing) round to
-// lower right (all). Dragged up and down; a double click makes it whole again. As Rein's view of the product has
-// one beside each part (assembly/view/view.html).
+// lower right (all). Dragged up and down; a double click makes it whole again.
 const knob = id => {
   const title = 'How much it hides of what is behind it: drag up or down. A double click makes it whole again.'
   const k = el('button', { className: 'tog knob' + (faint.has(id) ? ' on' : ''), title, ariaLabel: title, onclick: e => e.stopPropagation(), ondblclick: e => { e.stopPropagation(); fainting(id, 1); panel() } }, el('i'))

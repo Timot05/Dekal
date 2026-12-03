@@ -3,7 +3,7 @@
    A parametric patch (a NURBS face, say) cannot be evaluated as a field: it gives
    points, not a value at a point. So it is cut into cells in its own (u, v), and each
    cell gets one cubic in x, y, z, fitted to be 0 on the patch and +-d at +-d along the
-   normal (mk36's 012). Asking for the offsets as well as the zero is what makes the
+   normal. Asking for the offsets as well as the zero is what makes the
    cubic read as a distance next to the skin and keeps stray zero sheets away.
 
    Away from the skin a cubic is not to be trusted. Each piece is its cubic only in a

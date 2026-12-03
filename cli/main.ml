@@ -7,8 +7,7 @@
                                      again whenever its code is saved
      dekal view <model>               build a model and show it in the page, in front;
                                      "open <model>" is the same
-     dekal models                     the projects here and their functions; dekal models
-                                     shapes lists the tool's own small shapes
+     dekal models                     the projects here and their functions
      dekal close <model> ...          close those models in the page
      dekal status                     whether the page is served here and where, and what
                                      is open in it
@@ -81,8 +80,7 @@
    that plane cuts it if one is given.
 
    A model is a function that builds a solid on its own: <project>.<file>.<function>, or
-   <project>.<file> for a file's graph or its only function (cli/project.ml); or one of
-   the tool's small shapes.
+   <project>.<file> for a file's graph or its only function (cli/project.ml).
 
    Each part has one job. This command builds, measures and draws pictures, and exits.
    The page (web/view.html) is the window: it draws on the graphics card, through WebGPU,
@@ -99,7 +97,7 @@
    design folder is one with the file dekal.design in it. *)
 open Dekal
 
-let usage = "dekal init | open | view <model> | models [shapes] | close <model> ... | status | stop | extract <model> [32 | 64 | 128] | mesh <model> [32 | 64 | 128 | 256] [raw] | outline <model> [out=file.dxf] | picture <model> [yaw= pitch= distance= target= edges mesh size= out=] | skins <model> | clash <model> [other model] [gap=0.3] | section <model> x=|y=|z=<number> [the others from:to] [paint] [text] [width=] [columns=] [out=] | new <project> <file> | brief <model> | mcp | install"
+let usage = "dekal init | open | view <model> | models | close <model> ... | status | stop | extract <model> [32 | 64 | 128] | mesh <model> [32 | 64 | 128 | 256] [raw] | outline <model> [out=file.dxf] | picture <model> [yaw= pitch= distance= target= edges mesh size= out=] | skins <model> | clash <model> [other model] [gap=0.3] | section <model> x=|y=|z=<number> [the others from:to] [paint] [text] [width=] [columns=] [out=] | new <project> <file> | brief <model> | mcp | install"
 let home = Place.home ()
 let command = Place.command ()
 
@@ -241,17 +239,9 @@ let close name =
 let () =
   try
     match List.tl (Array.to_list Sys.argv) with
-    | "models" :: which ->
-        (* a project's functions one a line, each as it is shortest named to the command;
-           the tool's own shapes only on request *)
-        let shapes = Models.Sets.names in
-        if which = [ "shapes" ] then begin
-          let wide = List.fold_left (fun m n -> max m (String.length n)) 0 shapes + 2 in
-          let across = max 1 (78 / wide) in
-          print_endline "The tool's own small shapes: test shapes of the kernel, opened like any model.";
-          List.iteri (fun i n -> Printf.printf "%s%-*s%s" (if i mod across = 0 then "  " else "") wide n (if i mod across = across - 1 || i = List.length shapes - 1 then "\n" else "")) shapes
-        end
-        else begin
+    | [ "models" ] ->
+        (* a project's functions one a line, each as it is shortest named to the command *)
+        begin
           let projects = Project.projects () in
           if projects = [] then print_endline "No projects here: this is not a design folder, or it is an empty one (dekal init makes one, dekal new <project> <file> its first project).";
           List.iter
@@ -261,8 +251,7 @@ let () =
               | Error why -> Printf.printf "  %s\n" why
               | Ok functions -> List.iter (fun f -> Printf.printf "  %s.%s\n" p (if Filename.extension f = ".graph" then Filename.remove_extension f else f)) functions);
               print_newline ())
-            projects;
-          Printf.printf "%d small shapes of the tool's own: dekal models shapes\n" (List.length shapes)
+            projects
         end
     | [ "open" ] ->
         let port = start () in

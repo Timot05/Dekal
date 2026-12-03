@@ -1,6 +1,6 @@
 (test
  (name test)
- (libraries dekal models unix)
+ (libraries dekal shapes unix)
  ; the builder, and the kernel's compiled interfaces it reads a project against
  (deps
   %{exe:../embed/embed.bc.exe}

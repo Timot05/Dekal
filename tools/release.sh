@@ -8,8 +8,9 @@
 #                         compiled interfaces, and the standard library's
 #   web/view.html         the page
 #   web/board.html        the page a circuit board is looked at in
-#   lib/, models/         the kernel's code and a worked example, to read: a design
-#                         folder reaches them through its link dekal
+#   lib/                  the kernel's code, to read: a design folder reaches it
+#                         through its link dekal
+#   test/shapes/bracket.ml  a worked example
 #
 #   tools/release.sh [folder]     the folder must not be there yet; unsaid, it is
 #                                 _release/dekal-<system>-<machine>
@@ -19,7 +20,7 @@ cd "$home"
 out=${1:-_release/dekal-$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)}
 if [ -e "$out" ]; then echo "$out is there already: remove it, or name another folder" >&2; exit 1; fi
 dune build cli/main.exe embed/embed.bc.exe
-mkdir -p "$out/bin" "$out/interfaces/kernel" "$out/interfaces/ocaml" "$out/web" "$out/lib" "$out/models"
+mkdir -p "$out/bin" "$out/interfaces/kernel" "$out/interfaces/ocaml" "$out/web" "$out/lib" "$out/test/shapes"
 cp _build/default/cli/main.exe "$out/bin/dekal"
 cp _build/default/embed/embed.bc.exe "$out/bin/dekal-build"
 chmod 755 "$out/bin/dekal" "$out/bin/dekal-build"
@@ -27,9 +28,9 @@ cp _build/default/lib/.dekal.objs/byte/*.cmi "$out/interfaces/kernel/"
 cp "$(ocamlc -where)"/*.cmi "$out/interfaces/ocaml/"
 cp web/view.html web/board.html "$out/web/"
 cp lib/*.ml "$out/lib/"
-cp models/bracket.ml "$out/models/"
+cp test/shapes/bracket.ml "$out/test/shapes/"
 mkdir -p "$out/docs"
-cp README.md NOTES.md LICENSE "$out/"
+cp README.md LICENSE "$out/"
 cp docs/*.png "$out/docs/"
 # The builder is bytecode, and OCaml's bytecode runtime is linked to the zstd library
 # where OCaml was built with it. On macOS that library is carried along, and the builder

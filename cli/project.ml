@@ -1,4 +1,4 @@
-(* Models by name, built here: a function of a project, or one of the tool's small shapes.
+(* Models by name, built here: a function of a project.
 
    A design folder holds projects. A project is a folder there, <project>/, with its
    code: .ml files, in folders if it likes.
@@ -8,8 +8,7 @@
    "<project>.<file>.<function>", or "<project>.<file>" for a file's graph or its only
    function. The project's one program, entry.exe, builds any of them by name and
    writes what it built (lib/emit.ml); it is run here, with a limit on its time.
-   Everything made goes into the design's _dekal/. Anything else by name is a small shape
-   of the tool's own (models/). *)
+   Everything made goes into the design's _dekal/. *)
 open Dekal
 
 let is_dir = Place.is_dir
@@ -267,11 +266,7 @@ let model name : Emit.t =
       | Ok built ->
           let lo, hi = try domain built.graph with Failure why -> failwith (Printf.sprintf "%s.%s: %s" project entry why) in
           { name = project ^ "." ^ entry; lo; hi; built })
-  | None ->
-      if not (List.mem name Models.Sets.names) then failwith (Printf.sprintf "there is no model called %s (dekal models lists them)" name);
-      let lo, hi, build = Models.Sets.find name in
-      let graph = build () in
-      { name; lo; hi; built = Emit.built graph }
+  | None -> failwith (Printf.sprintf "there is no model called %s: a model is <project>.<file>.<function> (dekal models lists them)" name)
 
 (* ---- Edges and corners ---- *)
 
@@ -690,7 +685,7 @@ let brief name =
           Printf.sprintf "  dekal mesh %s     its surface as an STL file of even triangles, to print or hand on" name;
           Printf.sprintf "  dekal outline %s  if it is a flat part, a board: its outline, holes too, as a DXF file of lines, arcs and circles" name;
           Printf.sprintf "  dekal view %s     opens it in the person's page, in front" name;
-          "What there is to model with, all under dekal/: sketches first (lib/sketch.ml: pulled, turned, or lofted through sections; models/bracket.ml is a worked example), then the primitives (lib/solid.ml), the graph's operations, features and groups of features (lib/graph.ml), frames to put them in (lib/frame.ml), bought parts shown beside the model (lib/asset.ml), spline patches (lib/spline.ml) and fitted patches (lib/fit.ml).";
+          "What there is to model with, all under dekal/: sketches first (lib/sketch.ml: pulled, turned, or lofted through sections; test/shapes/bracket.ml is a worked example), then the primitives (lib/solid.ml), the graph's operations, features and groups of features (lib/graph.ml), frames to put them in (lib/frame.ml), bought parts shown beside the model (lib/asset.ml), spline patches (lib/spline.ml) and fitted patches (lib/fit.ml).";
           "";
           "Say in a line what you are about to do, and look at a picture after each change; ask only when a choice is the person's to make." ]
 

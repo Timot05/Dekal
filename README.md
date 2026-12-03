@@ -130,7 +130,7 @@ What there is to build with is the kernel's own code, which a design folder reac
 | `Circuit.Footprint` (`lib/circuit_footprint.ml`) | the pads a part is soldered to, made in a line of code or read from a `.kicad_mod` file, with the STEP model that shows the part |
 | `Circuit.Area` (`lib/circuit_area.ml`) | areas of a board's plane, joined, cut and grown: what a pour or a touch electrode is drawn with |
 
-`models/bracket.ml` is a worked example of a part made of sketches, and `models/boards.ml` of small circuit boards.
+`test/shapes/bracket.ml` is a worked example of a part made of sketches, and `test/shapes/boards.ml` of small circuit boards: two of the shapes the tests hold the kernel to.
 
 A feature's colour is `~colour:"#rrggbb"`; two more digits, `"#rrggbbaa"`, say how much it hides of what is behind it, and the page shows it seen through that much to start with.
 
@@ -142,7 +142,7 @@ A feature's colour is `~colour:"#rrggbb"`; two more digits, `"#rrggbbaa"`, say h
 | `dekal new <project> <file>` | a new file with one function, a block to start from; the project's folder and build file if they are not there |
 | `dekal open` | serves the page here if it is not served yet, and opens it in the browser (`$BROWSER`, or the system's own) |
 | `dekal view <model>` | builds a model and shows it in the page, in front; opens the page if none is open |
-| `dekal models` | the projects here and their functions; `dekal models shapes` lists the tool's own small shapes |
+| `dekal models` | the projects here and their functions |
 | `dekal close <model> ...` | closes those models in the page |
 | `dekal status`, `dekal stop` | whether the page is served, where, and what is open; stops serving it |
 | `dekal picture <model> [...]` | a picture made by the kernel, with no page and no graphics card: a PNG whose path is printed. `yaw=` `pitch=` `distance=` `target=x,y,z` `edges` `mesh` `paint` (each part in its own colour) `size=800x600` `out=` |
@@ -193,9 +193,7 @@ On macOS the builder's one outside library (zstd, which OCaml's bytecode runtime
 
 ## How it works, and working on Dekal itself
 
-A model's code builds a graph of pieces and choices; the kernel compiles it to one evaluator and to a shader, and the page marches a ray a pixel through that shader. [NOTES.md](NOTES.md) has the rest: how the page draws, what was measured on the way and what was learned from it, how the parts of the tool meet, and what each file holds.
-
-Dekal grew out of an earlier kernel of the same author's, `pointer_mk49`, which is not published; where the notes mention it, that is what they mean.
+A model's code builds a graph of pieces and choices; the kernel compiles it to one evaluator and to a shader, and the page marches a ray a pixel through that shader. Each file starts with a comment that says what it holds and how it meets the others: `lib/` is the kernel, `cli/` the command and the page's server, `web/` the page, `embed/` the builder that compiles a design's code, and `test/` the tests with the shapes they hold the kernel to (`dune test`).
 
 ## Licence
 

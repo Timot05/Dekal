@@ -293,15 +293,15 @@ let graphs (graph : Graph.t) (p : Prog.t) (found : Joined.found) =
 
 (* A body cut into regions on its own, for the page's marched picture (below): the
    regions a body, and one more to every so many operations of a long one, up to the most.
-   The same numbers as the product's own view of the synth has (assembly/view/view.py),
-   which is where drawing an assembly body by body was seen to be fast. *)
+   Numbers found on an assembly of some sixty parts, where drawing it body by body was
+   seen to be fast. *)
 let regions_a_body = 48
 let regions_most = 384
 let operations_a_region = 50
 
 (* A body of fewer operations than this has one shader for all its regions, the whole
    of it: a region's own would be little shorter, and each is a shader more for the
-   browser to compile. Nearly half the synth's bodies are that small. *)
+   browser to compile. Nearly half the bodies of such an assembly are that small. *)
 let short = 100
 
 (* What a body's regions are good for besides its graph: the code that cuts and writes

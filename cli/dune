@@ -1,5 +1,5 @@
 (executable
  (name main)
- (libraries dekal models unix threads.posix)
+ (libraries dekal unix threads.posix)
  (ocamlopt_flags
   (:standard -O3 -inline 200)))

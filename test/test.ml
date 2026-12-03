@@ -154,9 +154,9 @@ let extraction ?(hard = false) name ~lo ~hi g (v, e, closed_edges) depths =
       end)
     depths
 
-(* The sets ported from mk36, with its counts: also pruned against unpruned, which must
-   agree at every sample. *)
-let set (s : Models.Sets.set) =
+(* The sets with their counts, found by an earlier sampled kernel: also pruned against
+   unpruned, which must agree at every sample. *)
+let set (s : Shapes.Sets.set) =
   List.iter
     (fun (name, expected, _) ->
       let g = s.graph name in
@@ -202,7 +202,7 @@ let sharp h (e : X.edge) =
    made up. And its triangles are even: the smallest angle is 45 degrees or more in
    half of them, and under 5 in fewer than one in a hundred. *)
 let mesh name depth =
-  let lo, hi, g = Models.Sets.find name in
+  let lo, hi, g = Shapes.Sets.find name in
   let g = g () in
   let h = hold ~lo ~hi g in
   let x = X.extract ~depth ~lo ~hi g in
@@ -229,7 +229,7 @@ let mesh name depth =
    middles of its sides and its own middle and sixths. Its file is one solid, binary,
    of the length its count of triangles says. *)
 let mesh_to name tol =
-  let lo, hi, g = Models.Sets.find name in
+  let lo, hi, g = Shapes.Sets.find name in
   let g = g () in
   let h = hold ~lo ~hi g in
   let x = X.extract ~depth:6 ~lo ~hi g in
@@ -263,7 +263,7 @@ let mesh_to name tol =
    And a board made solid goes with what its model's program writes, where it was made. *)
 let boards () =
   let module C = Circuit in
-  let board name = Circuit_board.made := []; ignore ((List.assoc name Models.Boards.all) ()); List.hd !Circuit_board.made in
+  let board name = Circuit_board.made := []; ignore ((List.assoc name Shapes.Boards.all) ()); List.hd !Circuit_board.made in
   let found name = let _, _, pours, found = C.Check.check (board name) in (pours, found) in
   check "a board: every net in one piece, none too near" (snd (found "lights") = []) "something was found on lights";
   check "a board: its pours are one island each" (List.for_all (fun p -> C.Pour.islands p = (1, 1)) (fst (found "lights"))) "a pour of lights is in pieces";
@@ -363,7 +363,7 @@ let boards () =
    | other -> check "a board: a trace that runs out over the edge" false (Printf.sprintf "%d things found" (List.length other)));
   check "a board: a trace 0.3 from the edge is let be" (edged [ (5., 0.4); (15., 0.4) ] = []) "it is found";
   Circuit_board.made := [];
-  let built = Emit.built ((List.assoc "blink" Models.Boards.all) ()) in
+  let built = Emit.built ((List.assoc "blink" Shapes.Boards.all) ()) in
   check "a board: it goes with its model" (List.map (fun (b : C.Board.t) -> b.name) built.boards = [ "blink" ]) (string_of_int (List.length built.boards));
   (* and where it is built in the model is where its copper is drawn: the frame it was built in *)
   let kept = Graph.within (Frame.translate (1., 2., 3.)) (fun () -> C.Board.built ~thickness:0.8 "kept" (C.Board.rect 10. 10.) (fun () -> ())) in
@@ -794,7 +794,7 @@ let boards () =
    Half the points are a hair from a cell's wall and read the cell across it, as the
    shader may: it finds a point's cell in 32-bit arithmetic. *)
 let rec gates name least =
-  let lo, hi, g = Models.Sets.find name in
+  let lo, hi, g = Shapes.Sets.find name in
   gated name ~lo ~hi (g ()) least
 
 and gated name ~lo ~hi g least =
@@ -979,7 +979,7 @@ let chamfers () =
    random points of every region, it does. The regions must also hold all the surface:
    a point where the field is nearly nothing is in one of them. *)
 let regions name most =
-  let lo, hi, g = Models.Sets.find name in
+  let lo, hi, g = Shapes.Sets.find name in
   let h = hold ~lo ~hi (g ()) in
   let r = Region.cut ~most h.p (Joined.find h.p) h.c ~lo ~hi in
   Random.init 5;
@@ -1317,11 +1317,11 @@ let kept () =
   check "a cut: one that is past the plane before it reaches the model does not come in through it" (late = (8., 20., false)) (said late)
 
 let () =
-  List.iter set Models.Sets.all;
-  List.iter (fun (c : Models.Tricky.case) -> extraction ~hard:(List.mem c.name hard) c.name ~lo:c.lo ~hi:c.hi (c.graph ()) c.expected [ 6; 7 ]) Models.Tricky.cases;
+  List.iter set Shapes.Sets.all;
+  List.iter (fun (c : Shapes.Tricky.case) -> extraction ~hard:(List.mem c.name hard) c.name ~lo:c.lo ~hi:c.hi (c.graph ()) c.expected [ 6; 7 ]) Shapes.Tricky.cases;
   List.iter
     (fun (name, expected) ->
-      let lo, hi, g = Models.Sets.find name in
+      let lo, hi, g = Shapes.Sets.find name in
       extraction name ~lo ~hi (g ()) expected [ 6; 7 ])
     [ ("arm", (48, 82, 10)); ("bracket", (36, 65, 11)) ];
   List.iter (fun (name, depth) -> mesh name depth) [ ("cube-three-fillets", 5); ("pyramid", 5); ("cube-hole", 5); ("bracket", 5); ("block", 6); ("arm", 6) ];

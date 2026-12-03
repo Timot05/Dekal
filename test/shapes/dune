@@ -1,0 +1,4 @@
+; The shapes the tests hold the kernel to: what each must come to is in test.ml.
+(library
+ (name shapes)
+ (libraries dekal))
